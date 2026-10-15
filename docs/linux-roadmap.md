@@ -265,6 +265,69 @@ User setup, install, and rollback are in [`linux-setup.md`](linux-setup.md).
 - [ ] Decide whether a `--diagnose` report of candidate and usable devices is
       still needed beyond the log and installer check.
 
+## Priority 5: Privilege-Separated Key Helper
+
+Agreed October 14, 2026 as the proper Linux permission model, to land before
+the open-source release. The `input` group stays as the simple path until then.
+
+The problem: membership in `input` (and the udev rule on `/dev/uinput`) lets
+every process the user runs read every keystroke and inject keys, not only
+Zetl. A dedicated `zetl` user or group alone doesn't fix that, because
+processes under one uid can always reach each other (ptrace, environment such
+as `DOTNET_STARTUP_HOOKS`, config files). The fix is to narrow *what* crosses
+the boundary, so that nothing on the user's account ever sees raw keystrokes.
+
+Design: a small key helper running as a system service.
+
+- [ ] A system service under its own user with `SupplementaryGroups=input`;
+      only it opens `/dev/input` and `/dev/uinput`. The desktop user leaves
+      the `input` group and the uinput rule goes away.
+- [ ] The helper owns the grab and re-emits keys itself, so the tap/hold
+      decision lives there. The tap path must not wait on a round trip to
+      Zetl (the feel gate). Candidate: Chordl's router built with NativeAOT,
+      so the decision code stays shared with Windows rather than duplicated
+      in C or Rust.
+- [ ] Zetl talks to it over a Unix socket and receives only results ("hold
+      Ctrl+C on the Main lane"), never typed text.
+- [ ] The helper enforces its own allowlist of modifier combos (Ctrl/Shift
+      with C, X, V, P, and the rest of the bound set). A client cannot ask for
+      bare keys, or the helper becomes a keylogger with extra steps.
+- [ ] `SendChord`/`SendPaste` go through the helper, limited to the same
+      allowlisted chords, so a hostile process can't type arbitrary text into
+      a terminal through it.
+- [ ] Authenticate by `SO_PEERCRED`: answer only the uid of the active logind
+      session on the seat, so no group is needed and a second logged-in user
+      never receives the first user's events.
+- [ ] Systemd hardening: `PrivateNetwork=yes`,
+      `RestrictAddressFamilies=AF_UNIX`, `ProtectSystem=strict`,
+      `NoNewPrivileges=yes`, `DeviceAllow=` limited to input and uinput.
+- [ ] Keep it small enough to audit in one sitting. That size is the trust
+      story for the release.
+- [ ] Install: a one-time root step, as the udev rule is today. Distribution
+      packages ship the unit; the AppImage offers an "install the key helper"
+      step. Version the socket protocol so Zetl and the helper can be updated
+      separately.
+- [ ] Carry over Priority 1's safety guarantees (orderly release on
+      `SIGTERM`, every keyboard node, no stuck keys on any exit path), now in
+      the helper. If the helper is missing or stopped, the keyboard is plainly
+      the desktop's own.
+
+Rejected or deferred:
+
+- A setgid .NET binary: the runtime honours environment variables such as
+  `DOTNET_STARTUP_HOOKS`, so any user could run code with the group. A tiny
+  native setgid helper would be safe, but by then it is this design.
+- udev `uaccess`: scopes access to the user at the seat, but every process of
+  that user can still read the keyboard.
+- The GlobalShortcuts portal: the clean Wayland route in principle, but a
+  registered shortcut swallows the key, so native Ctrl+C would need
+  re-injecting through the RemoteDesktop portal (consent dialog, "being
+  controlled" indicator), and support on niri and COSMIC is patchy. Revisit
+  when portals can observe a chord without consuming it.
+
+Prior art: keyd and kanata, keyboard remappers that run as privileged services
+behind a narrow socket.
+
 ## Integration Milestones
 
 ### Headless Workflow
