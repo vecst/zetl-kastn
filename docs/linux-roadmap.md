@@ -284,9 +284,25 @@ Design: a small key helper running as a system service.
       the `input` group and the uinput rule goes away.
 - [ ] The helper owns the grab and re-emits keys itself, so the tap/hold
       decision lives there. The tap path must not wait on a round trip to
-      Zetl (the feel gate). Candidate: Chordl's router built with NativeAOT,
-      so the decision code stays shared with Windows rather than duplicated
-      in C or Rust.
+      Zetl (the feel gate). Chosen direction: Chordl and the Linux router
+      built with NativeAOT, so the decision code (and the feel) stays shared
+      with Windows rather than duplicated in C or Rust.
+- [x] Feasibility probe (October 14, 2026, AerynOS): Chordl plus the nine
+      files of the Linux keyboard stack (`LinuxEvdev`, `LinuxKeyMap`,
+      `LinuxKeyboardRouter`, `LinuxKeyboardBackend`, `LinuxKeyboardSetup`,
+      `LinuxPosix`, `IKeyboardBackend`, `ZetlChordInjection`,
+      `ZetlSyntheticModifier`) build standalone, with no Avalonia, Wayland, or
+      storage code, and with zero AOT/trim warnings. A NativeAOT build of the
+      real `ChordlProcessor` behind the real router, fed simulated evdev
+      events, replayed a Ctrl+C tap and suppressed a Ctrl+C hold exactly as
+      the JIT build did. The binary is 1.6 MB and needs only libc and libm;
+      its working set is 4 MB (30 MB under JIT). Routing took about 30 µs per
+      event from the first key (JIT: 8.8 ms for the first event, about 0.7 ms
+      while still warming up).
+- [ ] Chordl's only AOT warnings are in `ChordlConfigLoader` (reflection
+      JSON and `JsonStringEnumConverter`); switch it to System.Text.Json
+      source generation. The helper may not need the loader at all if Zetl
+      sends the bound chords over the socket.
 - [ ] Zetl talks to it over a Unix socket and receives only results ("hold
       Ctrl+C on the Main lane"), never typed text.
 - [ ] The helper enforces its own allowlist of modifier combos (Ctrl/Shift
