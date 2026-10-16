@@ -179,10 +179,34 @@ leverage.
       True simultaneous edits would still be last-writer-wins (the Board writes
       in-process without a revision check), but Kastn saves on focus loss
       before the Board can be typed in, so no real flow reaches that today.
-- [ ] Exercise simultaneous Kastn/Zetl startup races.
+- [ ] Exercise simultaneous Kastn/Zetl startup races. (Real-process runs need
+      a test-only isolation switch: Kastn has no data directory, so a test Kastn
+      would share the user's settings, drafts, and state; and a test Zetl shares
+      the single-instance lock, control channel, and keyboard grab.)
 - [ ] Test Zetl restart, Kastn restart, forced termination, login, and reboot.
+      (October 15, 2026: Zetl's forced termination is covered by
+      `ZetlCrashRecoveryTests`, which kills a real headless host at random
+      moments mid-write and checks that every project reads back as of the last
+      acknowledged change or with the one in-flight change on top: over 21,000
+      acknowledged changes across 1,140 kills on Windows and Linux, nothing lost.
+      It found and fixed a Windows data-loss bug, below. Kastn restart, login,
+      and reboot remain.)
+- [x] Saved files are replaced with one atomic rename (a0c181e). `File.Replace`
+      on Windows moves the old file aside before moving the new one in, so a
+      kill between its steps left no `project.json`: the project vanished on the
+      next start and the stale sweep then deleted its only copies. Startup now
+      also restores a missing project or workspace file from the newest temp
+      copy that parses, for data an older build left behind.
+- [ ] Decide whether saves should flush to disk before the rename
+      (`FileStream.Flush(true)`). A killed process can't lose data now, but a
+      power cut or OS crash can still leave a renamed file whose contents never
+      reached the disk. The cost is one disk sync per save.
 - [ ] Stress reconnect retries, duplicate command delivery, stale revisions,
-      sequence gaps, and partial client messages.
+      sequence gaps, and partial client messages. (Partial and malformed frames,
+      gaps, same-ID retries, stale revisions, and reconnects have unit coverage;
+      the crash soak adds a real-process delta follower whose cursor outlives
+      every kill and must get an explicit reset. Duplicate delivery and
+      reconnect storms under load across real processes remain.)
 - [x] Inject project and workspace JSON write failures and verify that live
       state and revisions roll back to the last durable snapshot.
 - [x] Keep the low-level Windows keyboard hook fail-open: callback and recovery
@@ -209,9 +233,20 @@ leverage.
 - [x] Journal the one active editor draft locally with its baseline revision,
       text, and styles; reopen it on launch and surface a conflict if Zetl changed
       the authoritative slip while Kastn was away.
-- [ ] Test disk-full behavior and recovery from interruption between related
-      project/workspace operations.
-- [ ] Re-run large-project measurements and investigate material regressions.
+- [x] Test disk-full behavior and recovery from interruption between related
+      project/workspace operations. (October 15, 2026: `DiskFullFailsCleanlyAndKeepsWhatWasAcknowledged`
+      fills a real 2 MiB filesystem under a running host on AerynOS: refused
+      saves come back as failures, the host keeps serving, a restart shows
+      exactly the acknowledged slips, and saving resumes once space is freed.
+      Project create, rename, and delete in the crash soak cover kills between
+      the project and workspace writes.)
+- [x] Re-run large-project measurements and investigate material regressions.
+      (October 15, 2026: storage in [`kastn-storage-baseline.md`](kastn-storage-baseline.md),
+      reads in [`kastn-delta-ipc-handoff.md`](kastn-delta-ipc-handoff.md). The
+      headless UI probe matches October 5 within noise except initial project
+      application, which allocates 15–19% more at the same speed. Project files
+      have grown 2.7 times since K1 from new per-slip fields written with every
+      default value; omitting defaults is an open option there.)
 - [x] Verify diagnostics carry useful context without captured content.
       (Audited October 10, 2026: log lines carry counts, timings, device and
       window ids, and bucket/project names, never clipboard or slip text; image
@@ -285,19 +320,25 @@ human work and needs cheap polling of large projects. Protocol:
       fails the read (`KastnProjectSyncTests`, via a tamperable sender).
 - [ ] Concurrent same-slip edits through deltas are covered only by the
       editor's conflict tests, which predate deltas.
-- [ ] Watch `BoardCommandsPreserveDraftsAndStopUnsentEdits(move, during-save)`:
+- [ ] Watch `BoardCommandsPreserveDraftsAndStopUnsentEdits(move, during-save)`
+      (did not recur in three full Windows runs and one Linux run on October 15, 2026):
       failed once under full-suite load on October 10, 2026, then passed six
       runs alone and the next full runs; it runs through the delta path, so a
       timing link is not ruled out.
 - [ ] Keep baselines for more than the open project if A-to-B-to-A bootstraps
       show up in practice (a deliberately bounded cache, kept out of the
       publication path).
-- [ ] Measure full, delta, reset, and idle reads in Kastn: payload bytes,
+- [x] Measure full, delta, reset, and idle reads in Kastn: payload bytes,
       allocations, refresh time, and UI latency on large-text, many-bucket, and
       picture-heavy projects. Count retained baselines and Zetl's indexes before
-      claiming memory savings.
+      claiming memory savings. (October 15, 2026, Windows and AerynOS: table in
+      [`kastn-delta-ipc-handoff.md`](kastn-delta-ipc-handoff.md#measured-october-15-2026).
+      A one-edit read on 20,000 slips is 1.1 KiB in about 10 ms against 11 MiB
+      in about 210 ms for a full read. UI latency is the headless render probe's;
+      retained baselines and indexes were not counted, so no memory claim.)
 - [ ] Only if profiling shows value: pass changed-entity hints to indexes and
-      presenters instead of rediffing full snapshots.
+      presenters instead of rediffing full snapshots. (Not yet: Kastn's reduce
+      of a one-slip edit takes about 8 ms at 20,000 slips.)
 - [x] Verify on Linux (October 10, 2026, GNOME on Ubuntu 26.04): one bootstrap
       per Kastn launch, then single-slip deltas for each edit.
 

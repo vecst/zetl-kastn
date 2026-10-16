@@ -51,3 +51,29 @@ Representative second-run results:
 The revision metadata adds about `0.49 MiB` at 20,000 slips. The rewrite remains
 off the keyboard-hook path and short enough for the current single-writer JSON
 design. Continue measuring after material storage or model changes.
+
+## October 15, 2026 Re-run
+
+After the release-gate change that replaces each saved file with one atomic
+rename (`File.Move` over the old file, instead of `File.Replace`), measured with
+the opt-in `StorageBaselineProbe` (`ZETL_STORAGE_BASELINE=1`):
+
+| Slips | JSON MiB | Atomic rewrite ms (Windows / AerynOS) | Load ms (Windows / AerynOS) | Loaded memory MiB |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 0.79 / 0.77 | 4.64 / 3.98 | 7.02 / 9.92 | 0.54 |
+| 5,000 | 3.94 / 3.82 | 16.25 / 18.47 | 45.04 / 49.99 | 2.68 |
+| 20,000 | 15.76 / 15.28 | 80.56 / 96.88 | 106.12 / 74.43 | 10.69 |
+
+The rename is no slower than `File.Replace` was: the 20,000-slip rewrite stays
+near the K1 figure (83 ms) although the file is now 2.7 times larger. The file
+growth is the model, not the write path: since K1 each slip gained styling,
+type, and capture-origin fields, and the file is written indented with every
+default value. One saved slip is about 570 characters, of which about 180 are
+non-default content; indentation is about a quarter of the file. Load time grew
+with it (43.8 → 106 ms at 20,000 slips on Windows).
+
+Option, not adopted: omitting default values (`JsonIgnoreCondition.WhenWritingDefault`
+with care for any property whose default is not the type default) would shrink
+files roughly 2.5 times and cut load and rewrite time with them, at the cost of
+files that list fewer fields for a reader. The files stay human-readable either
+way.

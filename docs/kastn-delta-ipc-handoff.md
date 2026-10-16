@@ -166,6 +166,31 @@ sequence, so keep the current project-event handling and `ListProjects` refresh.
   many-bucket and picture-heavy fixtures. Do not infer lower working-set memory
   from payload savings alone; account for retained indexes and client baselines.
 
+### Measured October 15, 2026
+
+`Zetl.Tests/DeltaIpcProbe.cs` (opt-in, `ZETL_DELTA_PROBE=1`) times each read
+over a real pipe against an in-process host, median of seven after a warm-up.
+The one-slip edit is timed in three parts: the durable write, the delta read,
+and Kastn's reduce into a full snapshot. Windows 11 (.NET 10.0.8) / AerynOS
+(.NET 10.0.12), same desktop machine class:
+
+| Project | Full read | Bootstrap | Idle delta | One-edit delta read | Kastn reduce | Durable write of the edit | Reset after restart |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 20,000 slips, 10 buckets | 214 / 221 ms, 11.1 MiB | 189 / 184 ms | 0.1 ms, 0.5 KiB | 10.5 / 9.0 ms, 1.1 KiB | 8.2 / 8.2 ms | 150 / 114 ms | 172 / 168 ms |
+| 3,000 slips, 1,000 buckets | 28 / 33 ms, 1.8 MiB | 28 / 30 ms | 0.2 / 0.1 ms | 2.2 / 2.0 ms | 2.2 / 2.0 ms | 44 / 46 ms | 28 / 34 ms |
+| 2,000 slips of 8 KiB | 49 / 41 ms, 16.6 MiB | 49 / 42 ms | 0.1 ms | 1.6 / 1.2 ms | 1.0 / 1.0 ms | 87 / 53 ms | 60 / 38 ms |
+| 400 pictures + 1,000 text | 14 / 12 ms, 0.8 MiB | 12 / 13 ms | 0.2 / 0.1 ms | 1.2 / 0.6 ms | 0.6 / 0.5 ms | 9 / 8 ms | 13 / 13 ms |
+
+A one-edit read on the 20,000-slip project is about 10,000x smaller and about
+20x faster than a full read, and an idle read is about 0.1 ms. Kastn's reduce
+stays under 10 ms at 20,000 slips, so changed-entity hints are not worth their
+complexity yet. The cost that remains is Zetl's whole-project rewrite on every
+edit (about 150 ms at 20,000 slips; see
+[`kastn-storage-baseline.md`](kastn-storage-baseline.md)). A full read allocates
+about 155 MiB at 20,000 slips; deltas avoid that per refresh. Retained indexes
+and client baselines were not separately counted, so these numbers make no
+working-set claim.
+
 ## Source map and existing evidence
 
 Protocol/reducer: `Zetl.Contracts/ZetlProjectChanges.cs`, `ZetlCommands.cs`,
