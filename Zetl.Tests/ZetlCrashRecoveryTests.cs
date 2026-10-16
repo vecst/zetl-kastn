@@ -42,6 +42,128 @@ public sealed class ZetlCrashRecoveryTests(ITestOutputHelper output)
         TryDelete(directory);
     }
 
+    /// <summary>
+    /// Runs a real Zetl host on a small filesystem until saves fail for lack of
+    /// space: failed commands must come back as failures with the host still
+    /// serving, a restart must show exactly what was acknowledged, and saving
+    /// must work again once space is freed. Needs its own small filesystem; on
+    /// Linux without root:
+    /// <c>unshare -rm sh -c 'mount -t tmpfs -o size=2m tmpfs /tmp/zetl-full &amp;&amp; ZETL_FULL_DISK_DIR=/tmp/zetl-full dotnet test --filter DiskFull'</c>.
+    /// </summary>
+    [Fact] public async Task DiskFullFailsCleanlyAndKeepsWhatWasAcknowledged()
+    {
+        var root = Environment.GetEnvironmentVariable("ZETL_FULL_DISK_DIR");
+        if (string.IsNullOrWhiteSpace(root))
+        {
+            output.WriteLine("Skipped: set ZETL_FULL_DISK_DIR to a small, dedicated filesystem.");
+            return;
+        }
+
+        var directory = Path.Combine(root, "data");
+        var filler = Path.Combine(root, "filler");
+        Directory.CreateDirectory(directory);
+        Directory.CreateDirectory(filler);
+        var acknowledged = new List<string>();
+        var failures = new Dictionary<ZetlResponseStatus, int>();
+        string projectId;
+        string bucketId;
+
+        await using (var host = await Host.StartAsync(directory))
+        await using (var client = new ZetlIpcClient("disk-full", host.PipeName))
+        {
+            await client.ConnectAsync(TimeSpan.FromSeconds(10));
+            var project = (await ReadProjectsAsync(client)).Single();
+            projectId = project.Id;
+            bucketId = project.Buckets[0].Id;
+
+            // Fill the rest of the filesystem in small pieces that can be freed one by one.
+            var chunk = new byte[16 * 1024];
+            for (var i = 0; ; i++)
+            {
+                try
+                {
+                    await File.WriteAllBytesAsync(Path.Combine(filler, $"{i:D5}"), chunk);
+                }
+                catch (IOException)
+                {
+                    File.Delete(Path.Combine(filler, $"{i:D5}"));
+                    break;
+                }
+            }
+
+            // Leave a little room, then keep saving until saves fail repeatedly.
+            foreach (var file in Directory.EnumerateFiles(filler).Take(8).ToList())
+            {
+                File.Delete(file);
+            }
+
+            var consecutiveFailures = 0;
+            for (var i = 0; consecutiveFailures < 25 && i < 5_000; i++)
+            {
+                var text = $"full-disk slip {i} {new string('y', 1500)}";
+                var response = await client.ExecuteAsync(ZetlCommandEnvelope.Create(
+                    $"full-{i}", ZetlCommandKind.AddSlip,
+                    new AddSlipCommand { BucketId = bucketId, Text = text, Source = "copy" }, projectId));
+                if (response.Status == ZetlResponseStatus.Success)
+                {
+                    acknowledged.Add(text);
+                    consecutiveFailures = 0;
+                }
+                else
+                {
+                    failures[response.Status] = failures.GetValueOrDefault(response.Status) + 1;
+                    consecutiveFailures++;
+                }
+            }
+
+            Assert.True(failures.Count > 0, "The filesystem never filled; use a smaller one.");
+            Assert.True(acknowledged.Count > 0, "Nothing was saved before the disk filled; leave more room.");
+
+            // Still serving, and what it serves matches what it acknowledged.
+            var live = (await ReadProjectsAsync(client)).Single();
+            Assert.Equal(acknowledged, live.Slips.Select(slip => slip.Text).Where(text => text.StartsWith("full-disk", StringComparison.Ordinal)).ToList());
+            host.Stop();
+        }
+
+        // A restart, still full, reads back exactly the acknowledged slips.
+        await using (var host = await Host.StartAsync(directory))
+        await using (var client = new ZetlIpcClient("disk-full-restart", host.PipeName))
+        {
+            await client.ConnectAsync(TimeSpan.FromSeconds(10));
+            var reloaded = (await ReadProjectsAsync(client)).Single();
+            Assert.Equal(acknowledged, reloaded.Slips.Select(slip => slip.Text).Where(text => text.StartsWith("full-disk", StringComparison.Ordinal)).ToList());
+
+            // Free space, and saving works again on the same running host.
+            Directory.Delete(filler, recursive: true);
+            var after = await client.ExecuteAsync(ZetlCommandEnvelope.Create(
+                "after-space", ZetlCommandKind.AddSlip,
+                new AddSlipCommand { BucketId = bucketId, Text = "after space was freed", Source = "copy" }, projectId));
+            Assert.Equal(ZetlResponseStatus.Success, after.Status);
+            host.Stop();
+        }
+
+        var leftovers = Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
+            .Where(path => path.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) || path.Contains(".corrupt-", StringComparison.Ordinal))
+            .ToList();
+        output.WriteLine($"{acknowledged.Count} slips saved before the disk filled; refused: "
+            + string.Join(", ", failures.Select(pair => $"{pair.Value} {pair.Key}")) + $"; leftover temp/corrupt files: {leftovers.Count}.");
+        Assert.DoesNotContain(leftovers, path => path.Contains(".corrupt-", StringComparison.Ordinal));
+        TryDelete(directory);
+    }
+
+    private static async Task<List<ZetlProjectSnapshot>> ReadProjectsAsync(ZetlIpcClient client)
+    {
+        var list = await client.ExecuteAsync(new ZetlCommandEnvelope { CommandId = $"list-{Guid.NewGuid():N}", Kind = ZetlCommandKind.ListProjects });
+        var result = new List<ZetlProjectSnapshot>();
+        foreach (var summary in list.Payload?.Deserialize<List<ZetlProjectSummary>>(ZetlProtocolJson.Options) ?? [])
+        {
+            var response = await client.ExecuteAsync(new ZetlCommandEnvelope { CommandId = $"get-{Guid.NewGuid():N}", Kind = ZetlCommandKind.GetProject, ProjectId = summary.Id });
+            result.Add(response.Payload!.Value.Deserialize<ZetlProjectSnapshot>(ZetlProtocolJson.Options)!);
+        }
+
+        return result;
+    }
+
     private static void TryDelete(string directory)
     {
         try
