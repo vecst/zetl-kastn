@@ -88,7 +88,10 @@ internal static class JsonFile
     public static T Clone<T>(T value) where T : class =>
         JsonSerializer.Deserialize<T>(JsonSerializer.Serialize(value, Options), Options)!;
 
-    public static void WriteAtomic<T>(string path, T value)
+    public static void WriteAtomic<T>(string path, T value) =>
+        WriteAtomicBytes(path, JsonSerializer.SerializeToUtf8Bytes(value, Options));
+
+    public static void WriteAtomicBytes(string path, byte[] bytes)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         // Unique per write so concurrent writers (two preview instances, or a
@@ -96,14 +99,21 @@ internal static class JsonFile
         var tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
         try
         {
-            File.WriteAllText(tempPath, JsonSerializer.Serialize(value, Options));
-            if (File.Exists(path))
+            File.WriteAllBytes(tempPath, bytes);
+            // One rename over the old file: atomic on NTFS and POSIX, so the
+            // path always holds either the old or the new content. Not
+            // File.Replace: on Windows that moves the old file aside first, and
+            // a crash between its steps left no file at the path at all.
+            try
             {
-                File.Replace(tempPath, path, null);
+                File.Move(tempPath, path, overwrite: true);
             }
-            else
+            catch (UnauthorizedAccessException ex)
             {
-                File.Move(tempPath, path);
+                // The temp file was just written beside it, so a refused rename
+                // means the file is open elsewhere or is a directory. Callers
+                // handle that as an I/O failure, as File.Replace reported it.
+                throw new IOException($"Could not replace '{path}': {ex.Message}", ex);
             }
         }
         finally
@@ -112,26 +122,53 @@ internal static class JsonFile
         }
     }
 
-    public static void WriteAtomicBytes(string path, byte[] bytes)
+    /// <summary>
+    /// Puts back a file that an interrupted write left missing: older builds
+    /// replaced files with <c>File.Replace</c>, which on Windows first renames
+    /// the old file to <c>name~RF….TMP</c>, so a crash mid-replace left only
+    /// that and the new <c>name.….tmp</c>. The newest copy that parses is moved
+    /// into place. Runs before the stale temp sweep, which would delete them.
+    /// </summary>
+    public static bool RestoreInterruptedWrite<T>(string path, Action<string>? log = null)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
+        var directory = Path.GetDirectoryName(path);
+        if (File.Exists(path) || directory is null || !Directory.Exists(directory))
+        {
+            return false;
+        }
+
+        var name = Path.GetFileName(path);
         try
         {
-            File.WriteAllBytes(tempPath, bytes);
-            if (File.Exists(path))
+            var candidates = Directory.EnumerateFiles(directory, name + ".*.tmp")
+                .Concat(Directory.EnumerateFiles(directory, name + "~RF*.TMP"))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(File.GetLastWriteTimeUtc);
+            foreach (var candidate in candidates)
             {
-                File.Replace(tempPath, path, null);
-            }
-            else
-            {
-                File.Move(tempPath, path);
+                try
+                {
+                    if (Read<T>(candidate) is null)
+                    {
+                        continue;
+                    }
+
+                    File.Move(candidate, path);
+                    log?.Invoke($"Restored '{path}' from '{Path.GetFileName(candidate)}' left by an interrupted write.");
+                    return true;
+                }
+                catch (JsonException)
+                {
+                    // A temp file cut off mid-write; try the next one.
+                }
             }
         }
-        finally
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            DeleteTempFile(tempPath);
+            log?.Invoke($"Could not restore '{path}' from an interrupted write: {ex.Message}");
         }
+
+        return false;
     }
 
     public static void SweepStaleTempFiles(

@@ -479,6 +479,66 @@ public class ZetlFaultInjectionTests
         }
     }
 
+    [Fact] public void LoadRestoresAProjectAnInterruptedReplaceLeftOnlyInTempFiles()
+    {
+        // What a kill inside Windows' File.Replace left behind (seen in the
+        // crash soak, October 15, 2026): no project.json, the old content in
+        // ReplaceFile's own "~RF….TMP", and our new temp cut off mid-write.
+        // Both are older than the stale sweep's age, so a load that swept
+        // first would have deleted the project's only copies.
+        var root = NewDirectory();
+        try
+        {
+            var storage = new ZetlStateStorage(root, legacyStatePath: null);
+            var project = new ZetlProject { Id = "interrupted-project", Name = "Interrupted" };
+            project.Buckets.Add(new ZetlBucket { Id = "inbox", Name = "Inbox" });
+            storage.WriteProject(project);
+            storage.WriteWorkspace(new ZetlWorkspaceFile { ActiveProjectId = project.Id });
+            var projectPath = Directory.GetFiles(Path.Combine(root, "projects"), "project.json", SearchOption.AllDirectories).Single();
+            var workspacePath = Path.Combine(root, "workspace.json");
+
+            var replaceBackup = projectPath + "~RF4a1b2c.TMP";
+            File.Move(projectPath, replaceBackup);
+            var cutOff = projectPath + $".{Guid.NewGuid():N}.tmp";
+            File.WriteAllText(cutOff, "{\"id\": \"interrupted-proj");
+            var workspaceTemp = workspacePath + $".{Guid.NewGuid():N}.tmp";
+            File.Move(workspacePath, workspaceTemp);
+            foreach (var path in new[] { replaceBackup, cutOff, workspaceTemp })
+            {
+                File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-3));
+            }
+
+            var state = new ZetlStateStorage(root, legacyStatePath: null).Load();
+
+            AssertEqual("Interrupted", state.Projects.Single().Name, "The project should come back from the replace's backup.");
+            AssertEqual(project.Id, state.ActiveProjectId, "The workspace should come back from its temp file.");
+            AssertTrue(File.Exists(projectPath) && File.Exists(workspacePath), "Both files should be back in place.");
+            AssertTrue(!File.Exists(cutOff), "The cut-off temp file is stale and should be swept.");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact] public void AtomicWriteReplacesAnExistingFileInPlace()
+    {
+        var root = NewDirectory();
+        try
+        {
+            var path = Path.Combine(root, "document.json");
+            JsonFile.WriteAtomic(path, new[] { "first" });
+            JsonFile.WriteAtomic(path, new[] { "second" });
+
+            AssertEqual("second", JsonFile.Read<string[]>(path)!.Single(), "The second write should replace the first.");
+            AssertTrue(Directory.EnumerateFiles(root).Count() == 1, "No temp or backup file should remain beside it.");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Fact] public void StaleTemporarySweepKeepsRecentWriterFiles()
     {
         var root = NewDirectory();

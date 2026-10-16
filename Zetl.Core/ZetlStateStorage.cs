@@ -42,6 +42,7 @@ internal sealed class ZetlStateStorage : IZetlStateStorage
 
     public ZetlState Load()
     {
+        RestoreInterruptedWrites();
         JsonFile.SweepStaleTempFiles(rootDirectory, StaleTempAge, log);
         RecoverPendingProjectRemovals();
         MigrateLegacyStateIfNeeded();
@@ -439,6 +440,22 @@ internal sealed class ZetlStateStorage : IZetlStateStorage
         if (File.Exists(markerPath))
         {
             File.Delete(markerPath);
+        }
+    }
+
+    // Before the stale temp sweep: an interrupted replace may have left the
+    // only copy of a project or the workspace in a temp file.
+    private void RestoreInterruptedWrites()
+    {
+        JsonFile.RestoreInterruptedWrite<ZetlWorkspaceFile>(workspacePath, log);
+        if (!Directory.Exists(projectsDirectory))
+        {
+            return;
+        }
+
+        foreach (var directory in Directory.EnumerateDirectories(projectsDirectory))
+        {
+            JsonFile.RestoreInterruptedWrite<ZetlProject>(Path.Combine(directory, "project.json"), log);
         }
     }
 
