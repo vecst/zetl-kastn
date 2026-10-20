@@ -58,6 +58,8 @@ Ideas not yet committed to any roadmap are collected in [`ideas.md`](ideas.md).
 
 ## Focused Design Records
 
+- [`code-reduction-pattern-audit.md`](code-reduction-pattern-audit.md) — cross-project
+  repetition, behavior boundaries and ranked experiments for reducing total source
 - [`zetl-app-cleanup-audit.md`](zetl-app-cleanup-audit.md) — Zetl.App file map,
   functional owners, helper reuse and source/runtime reduction candidates
 - [`kastn-mainwindow-audit.md`](kastn-mainwindow-audit.md) — MainWindow ownership
