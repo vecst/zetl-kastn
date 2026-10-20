@@ -266,7 +266,8 @@ internal static class ZetlMarkdown
     // plain line ends the run.
     public static IReadOnlyList<ZetlBlock> ParseBlocks(string text)
     {
-        var blocks = new List<ZetlBlock>();
+        ZetlBlock? firstBlock = null;
+        List<ZetlBlock>? blocks = null;
         text ??= "";
         var lineStart = 0;
 
@@ -278,11 +279,19 @@ internal static class ZetlMarkdown
         List<string>? code = null;
         var codeLanguage = "";
 
+        // Most notes produce one block. Allocate growable root storage only
+        // when a second block arrives, preserving the first block's position.
+        void AddBlock(ZetlBlock block)
+        {
+            if (firstBlock is null) firstBlock = block;
+            else (blocks ??= new List<ZetlBlock> { firstBlock }).Add(block);
+        }
+
         void FlushParagraph()
         {
             if (paragraph is { Count: > 0 })
             {
-                blocks.Add(new ZetlParagraphBlock(paragraph));
+                AddBlock(new ZetlParagraphBlock(paragraph));
             }
 
             paragraph = null;
@@ -292,7 +301,7 @@ internal static class ZetlMarkdown
         {
             if (quote is { Count: > 0 })
             {
-                blocks.Add(new ZetlQuoteBlock(quote));
+                AddBlock(new ZetlQuoteBlock(quote));
             }
 
             quote = null;
@@ -302,7 +311,7 @@ internal static class ZetlMarkdown
         {
             if (items is { Count: > 0 })
             {
-                blocks.Add(new ZetlListBlock(listKind!, items, listStart));
+                AddBlock(new ZetlListBlock(listKind!, items, listStart));
             }
 
             items = null;
@@ -333,7 +342,7 @@ internal static class ZetlMarkdown
             {
                 if (IsCodeFence(line, out _))
                 {
-                    blocks.Add(new ZetlCodeBlock(string.Join("\n", code), codeLanguage));
+                    AddBlock(new ZetlCodeBlock(string.Join("\n", code), codeLanguage));
                     code = null;
                     codeLanguage = "";
                 }
@@ -349,26 +358,26 @@ internal static class ZetlMarkdown
             {
                 FlushAll();
                 code = [];
-                codeLanguage = language;
+                codeLanguage = language.ToString();
             }
             else if (IsDivider(line))
             {
                 FlushAll();
-                blocks.Add(new ZetlDividerBlock());
+                AddBlock(new ZetlDividerBlock());
             }
             else if (IsHeading(line, out var level, out var headingContent))
             {
                 FlushAll();
-                blocks.Add(new ZetlHeadingBlock(level, ParseInlines(headingContent)));
+                AddBlock(new ZetlHeadingBlock(level, ParseInlines(headingContent.ToString())));
             }
             else if (IsQuote(line, out var quoteContent))
             {
                 FlushParagraph();
                 FlushList();
                 quote ??= [];
-                quote.Add(ParseInlines(quoteContent));
+                quote.Add(ParseInlines(quoteContent.ToString()));
             }
-            else if (TryClassifyListLine(line, out var kind, out var content, out var isChecked, out var number))
+            else if (TryClassifyListLine(line, out var kind, out var content, out var isChecked, out var numberText))
             {
                 FlushParagraph();
                 FlushQuote();
@@ -376,11 +385,11 @@ internal static class ZetlMarkdown
                 {
                     FlushList();
                     listKind = kind;
-                    listStart = number;
+                    listStart = kind == "ordered" && int.TryParse(numberText, out var number) ? number : 1;
                     items = [];
                 }
 
-                items.Add(new ZetlListItem(ParseInlines(content), isChecked));
+                items.Add(new ZetlListItem(ParseInlines(content.ToString()), isChecked));
             }
             else
             {
@@ -395,11 +404,12 @@ internal static class ZetlMarkdown
         // matching the inline parser's "unmatched delimiter stays literal" leniency.
         if (code is not null)
         {
-            blocks.Add(new ZetlCodeBlock(string.Join("\n", code), codeLanguage));
+            AddBlock(new ZetlCodeBlock(string.Join("\n", code), codeLanguage));
         }
 
         FlushAll();
-        return blocks;
+        if (blocks is not null) return blocks;
+        return firstBlock is null ? [] : [firstBlock];
     }
 
     // The blocks to render for a whole note. A note whose kind is heading/quote/code/
@@ -578,9 +588,9 @@ internal static class ZetlMarkdown
     // A fenced code block opens and closes on a line whose first non-space content is
     // three or more backticks. The opening fence may carry an info string (language
     // hint); a backtick in that string disqualifies it so inline `code` is never a fence.
-    private static bool IsCodeFence(string line, out string language)
+    private static bool IsCodeFence(string line, out ReadOnlySpan<char> language)
     {
-        language = "";
+        language = default;
         var trimmed = line.AsSpan().TrimStart();
         if (!trimmed.StartsWith("```", StringComparison.Ordinal))
         {
@@ -599,7 +609,7 @@ internal static class ZetlMarkdown
             return false;
         }
 
-        language = rest.Trim().ToString();
+        language = rest.Trim();
         return true;
     }
 
@@ -613,10 +623,10 @@ internal static class ZetlMarkdown
     }
 
     // An ATX heading: 1-6 leading #, a space, then the heading text.
-    private static bool IsHeading(string line, out int level, out string content)
+    private static bool IsHeading(string line, out int level, out ReadOnlySpan<char> content)
     {
         level = 0;
-        content = "";
+        content = default;
         var trimmed = line.AsSpan().TrimStart();
         var hashes = 0;
         while (hashes < trimmed.Length && trimmed[hashes] == '#')
@@ -630,14 +640,14 @@ internal static class ZetlMarkdown
         }
 
         level = hashes;
-        content = trimmed[(hashes + 1)..].Trim().ToString();
+        content = trimmed[(hashes + 1)..].Trim();
         return true;
     }
 
     // A blockquote line: "> " (or a bare ">"), with one optional space after the marker.
-    private static bool IsQuote(string line, out string content)
+    private static bool IsQuote(string line, out ReadOnlySpan<char> content)
     {
-        content = "";
+        content = default;
         var trimmed = line.AsSpan().TrimStart();
         if (trimmed.IsEmpty || trimmed[0] != '>')
         {
@@ -645,7 +655,7 @@ internal static class ZetlMarkdown
         }
 
         var rest = trimmed[1..];
-        content = (rest.Length > 0 && rest[0] == ' ' ? rest[1..] : rest).ToString();
+        content = rest.Length > 0 && rest[0] == ' ' ? rest[1..] : rest;
         return true;
     }
 
@@ -686,14 +696,14 @@ internal static class ZetlMarkdown
     private static bool TryClassifyListLine(
         string line,
         out string kind,
-        out string content,
+        out ReadOnlySpan<char> content,
         out bool isChecked,
-        out int number)
+        out ReadOnlySpan<char> numberText)
     {
         kind = "";
-        content = "";
+        content = default;
         isChecked = false;
-        number = 1;
+        numberText = default;
         var trimmed = line.AsSpan().TrimStart();
 
         // Task: "- [ ] …" or "- [x] …" (checked first so the bullet rule does not win).
@@ -707,7 +717,7 @@ internal static class ZetlMarkdown
         {
             kind = "task";
             isChecked = trimmed[3] is 'x' or 'X';
-            content = trimmed.Length > 6 ? trimmed[6..].ToString() : "";
+            content = trimmed.Length > 6 ? trimmed[6..] : default;
             return true;
         }
 
@@ -716,21 +726,21 @@ internal static class ZetlMarkdown
             || trimmed.StartsWith("* ", StringComparison.Ordinal))
         {
             kind = "bullet";
-            content = trimmed[2..].ToString();
+            content = trimmed[2..];
             return true;
         }
 
         // Ordered: "12. …".
         var dot = trimmed.IndexOf(". ", StringComparison.Ordinal);
-        if (dot > 0 && !trimmed[..dot].ContainsAnyExceptInRange('0', '9'))
+        if (dot <= 0) return false;
+        for (var digit = 0; digit < dot; digit++)
         {
-            kind = "ordered";
-            content = trimmed[(dot + 2)..].ToString();
-            number = int.TryParse(trimmed[..dot], out var parsed) ? parsed : 1;
-            return true;
+            if (!char.IsAsciiDigit(trimmed[digit])) return false;
         }
-
-        return false;
+        kind = "ordered";
+        content = trimmed[(dot + 2)..];
+        numberText = trimmed[..dot];
+        return true;
     }
 
     // Render a slip's blocks to the inner HTML of its list item: paragraphs as text

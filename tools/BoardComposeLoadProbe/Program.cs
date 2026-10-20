@@ -67,6 +67,7 @@ internal static class Entry
 public sealed class LoadApp : ZETL.App
 {
     private readonly List<Sample> samples = [];
+    private readonly List<ParserShapeSample> parserShapes = [];
     private static readonly FieldInfo ImagesField = typeof(BoardWindow).GetField("images", BindingFlags.Instance | BindingFlags.NonPublic)!;
 
     public override void OnFrameworkInitializationCompleted()
@@ -98,6 +99,7 @@ public sealed class LoadApp : ZETL.App
         await WindowSample(warmup, "Board", 0);
         if (!Entry.BoardOnly) await WindowSample(warmup, "Compose", 0);
         samples.Clear();
+        parserShapes.Clear();
         foreach (var count in Entry.Counts)
             await Case(Fixture.Text(Path.Combine(directory, $"text-{count}"), count, 1));
         await Case(Fixture.Text(Path.Combine(directory, "many-buckets"), Entry.Counts.Max(), 50));
@@ -186,8 +188,11 @@ public sealed class LoadApp : ZETL.App
             MarkdownAllocationStages.Run(selected.Select(item => item.Slip.Text).ToArray(),
                 (phase, action) => Record(fixture, "Core", repetition, phase, action));
         if (Entry.ParserStages && selected.Count > 0)
-            MarkdownParserStages.Run(selected.Select(item => item.Slip.Text).ToArray(),
+        {
+            var roots = MarkdownParserStages.Run(selected.Select(item => item.Slip.Text).ToArray(),
                 (phase, action) => Record(fixture, "Core", repetition, phase, action));
+            parserShapes.Add(new(fixture.Name, fixture.Count, repetition, roots.SingleBlock, roots.MultipleBlocks));
+        }
         if (Entry.ClassificationStages && selected.Count > 0)
             MarkdownClassificationStages.Run(selected.Select(item => item.Slip.Text).ToArray(),
                 (phase, action) => Record(fixture, "Core", repetition, phase, action));
@@ -346,7 +351,8 @@ public sealed class LoadApp : ZETL.App
             ComposePreviewCharacterBudget = ZetlComposePreview.MaxCharacters,
             ComposePreviewLineBudget = ZetlComposePreview.MaxLines,
             Warmup = Entry.BoardOnly ? "10 text slips; one Board; excluded" : "10 text slips; one Board and one Compose; excluded",
-            Samples = samples
+            Samples = samples,
+            ParserShapes = parserShapes
         }, new JsonSerializerOptions { WriteIndented = true }));
     }
 
@@ -354,6 +360,8 @@ public sealed class LoadApp : ZETL.App
     private static ZetlBoardImageCache Cache(BoardWindow board) => (ZetlBoardImageCache)ImagesField.GetValue(board)!;
     private static void Collect() { GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); }
 }
+
+internal sealed record ParserShapeSample(string Scenario, int Slips, int Repetition, int SingleBlock, int MultipleBlocks);
 
 internal sealed record Sample(string Scenario, int Slips, int Buckets, string View, int Repetition, string Phase,
     double Milliseconds, long UIAllocatedBytes, int ImageReads, int ImageDecodes, double ImageReadMilliseconds,

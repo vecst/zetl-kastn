@@ -884,6 +884,45 @@ ownership, new-corpus scope, timing ranges and before/after report paths.
 Remaining root/paragraph collections and discarded helper content values need
 separate profiling. Native platform checks remain separate.
 
+### Markdown root ownership and discarded helper output — implemented (October 20)
+
+- [x] `ParseBlocks` returns a compact owned one-root collection and allocates a
+  growable list only on the second root. Order and independent tree lifetimes
+  remain intact; paragraph/quote/list children keep their existing storage.
+- [x] Private classifiers return spans; nodes materialize strings where needed,
+  while style/fence checks discard content without copying it. Ordered-number
+  parsing happens only at a new ordered run. An ASCII digit loop removes a
+  measured range-check allocation on a long numeric prefix in this runtime.
+- [x] Probe root counts, collected outside measurement, show all ordinary/long
+  notes have one root. Mixed/indented fixtures each contain **625 one-root /
+  4,375 multi-root notes** per 5,000-note repetition. Before/after shapes match.
+- [x] Both rendered runs completed **1,170 phases / 75 window openings**, with
+  **66,375 block trees / 66,375 inline trees / 66,375 Markdown emitter outputs /
+  108 formatter pairs** matching, plus style-range and frame/cache assertions.
+  For 5,000 ordinary notes, block parsing falls **2.975 → 2.670 MiB (10.3%)**
+  and Compose HTML falls **9.322 → 8.979 MiB (3.7%)**. Mixed/indented parser and
+  complete HTML reductions are under 1%; their helper-only classification falls
+  **0.434 MiB → 0**. Timing results vary; no general CPU speedup is claimed.
+- [x] Final full Release suite: **1,742 passed / 23 skipped / 0 failed**, including
+  13 new ownership/allocation tests. The 200-case focused Markdown/Compose run,
+  solution build and Release probe build passed. Raw test results are under
+  ignored `artifacts/test-results/markdown-ownership`.
+
+Earlier full runs exposed intermittent UI failures: the focus-save Board edit
+case failed twice but passed its focused rerun; a control with committed Markdown
+code failed an ungrouped moving-picture viewport case. The final optimized run
+passed both. No UI behavior/test was altered to obtain that result. This warrants
+a separate event-ordering/fixture-readiness investigation, not an assumption that
+the failures are solved or a diagnosis of their cause.
+
+Production source changes are **46 additions / 36 removals, net +10 lines** in
+the existing Markdown file. No new production class/package is needed; Zetl.App
+remains **54 C# files / 12,149 lines**. The
+[measurement report](board-compose-load-measurements.md) records current-phase
+comparisons, root distribution, timing limits and reproduction commands. Remaining
+paragraph/line ownership should be profiled only if its cost justifies more code.
+Native platform checks remain separate.
+
 ## How the application works
 
 ```mermaid

@@ -2,18 +2,24 @@ namespace ZETL.Tools;
 
 internal static class MarkdownParserStages
 {
-    public static void Run(string[] texts, Action<string, Action> measure)
+    public static (int SingleBlock, int MultipleBlocks) Run(string[] texts, Action<string, Action> measure)
     {
         measure("Markdown block parser before", () => { foreach (var text in texts) _ = MarkdownParserBaseline.ParseBlocks(text); });
         measure("Markdown block parser", () => { foreach (var text in texts) _ = ZetlMarkdown.ParseBlocks(text); });
         measure("Markdown inline parser before", () => { foreach (var text in texts) _ = MarkdownParserBaseline.ParseInlines(text); });
         measure("Markdown inline parser", () => { foreach (var text in texts) _ = ZetlMarkdown.ParseInlines(text); });
+        var singleBlock = 0;
+        var multipleBlocks = 0;
         foreach (var text in texts)
         {
-            if (!string.Equals(Shape(MarkdownParserBaseline.ParseBlocks(text)), Shape(ZetlMarkdown.ParseBlocks(text)), StringComparison.Ordinal)
+            var current = ZetlMarkdown.ParseBlocks(text);
+            if (current.Count == 1) singleBlock++;
+            else if (current.Count > 1) multipleBlocks++;
+            if (!string.Equals(Shape(MarkdownParserBaseline.ParseBlocks(text)), Shape(current), StringComparison.Ordinal)
                 || !string.Equals(InlineShape(MarkdownParserBaseline.ParseInlines(text)), InlineShape(ZetlMarkdown.ParseInlines(text)), StringComparison.Ordinal))
                 throw new InvalidOperationException("Markdown syntax tree changed.");
         }
+        return (singleBlock, multipleBlocks);
     }
 
     // Length-prefix all strings and retain every node, property, line and child

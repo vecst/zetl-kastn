@@ -214,6 +214,29 @@ The older frozen parser includes preceding line/inline strategies, so its paired
 allocation difference also includes earlier optimizations. Frozen/current helper
 phases isolate classification's effect on the style-target contract.
 
+With `--parser-stages`, `ParserShapes` records single-root versus multi-root note
+counts by fixture/repetition. Counts are collected during the existing structural
+checks outside measurement, and warmup entries are cleared. This distinguishes
+the common one-block path from cases that still require a growable root list.
+
+The parser ownership follow-up uses the existing stages and indented corpus:
+
+```powershell
+dotnet run --project tools/BoardComposeLoadProbe -c Release -- --classification-stages --parser-stages --markdown-stages --compare-formatters --scroll-images --expand-preview --counts=250,1000,5000 --image-counts=25,100,250 --repetitions=3 --output=artifacts/measurements/markdown-ownership-after.json
+python tools/BoardComposeLoadProbe/summarize.py artifacts/measurements/markdown-ownership-after.json
+```
+
+Preserve `markdown-ownership-before.json`. Matching current parser/HTML phases
+across these reports measure the combined ownership changes; classification phases
+expose discarded helper content becoming spans. Historical frozen parsers/classifiers
+retain older strategies, so their pair differences include earlier passes. A span
+returned by a private helper is materialized only when a parser/export caller
+needs an owned string; style/fence checks can discard it without copying content.
+Ordered-number conversion happens only when starting an ordered list. Direct
+allocation guards include long and overflowing numeric prefixes: on the tested
+.NET runtime, the previous character-range API allocated for a 10-digit prefix,
+so a simple ASCII digit loop preserves the syntax without that allocation.
+
 Default mode uses Avalonia.Headless **with its dummy drawing disabled**, plus
 Skia. The probe validates that a rendered frame exists. PNG decoding, fonts,
 controls, layout and rendering are real, but the window manager/compositor are

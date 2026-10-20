@@ -767,6 +767,81 @@ Remaining candidates are root/paragraph collection ownership and content strings
 materialized by helpers whose callers discard them. Measure required AST storage
 separately from those temporary values before adding another abstraction.
 
+## Markdown root ownership and discarded helper output follow-up
+
+`ParseBlocks` now keeps its first root directly and creates a growable list only
+when a second root arrives. The returned one-root collection owns its node;
+multi-root promotion preserves order and the existing list capacity behavior.
+Paragraph/quote/list children retain their existing storage. No pooled or shared
+mutable syntax tree was introduced.
+
+The existing parser checks now record `ParserShapes` outside timing intervals.
+All ordinary, many-bucket and long-text notes in these fixtures produce one
+root. Mixed and indented Markdown each produce **625 one-root / 4,375 multi-root
+notes** per 5,000-note repetition. The root-storage benefit therefore depends on
+note structure, rather than just character count.
+
+Private fence/heading/quote/list helpers return content spans. Parser nodes still
+materialize owned strings; style-target/fence callers discard the spans without
+copying content. Ordered numbers are converted only when starting an ordered
+run, retaining ASCII-digit syntax, current-culture parsing and overflow fallback.
+A direct allocation guard exposed 96 bytes per call from the previous
+character-range API for a 10-digit prefix on this .NET 10.0.8 runtime. A simple
+ASCII digit loop removes that measured cost; this is a local observation, not a
+claim about every runtime or input length.
+
+The preserved `markdown-ownership-before.json` and
+`markdown-ownership-after.json` each contain **1,170 phases / 75 measured window
+openings / 11 scenarios / 3 repetitions**. Both runs verified **66,375 block
+trees, 66,375 inline trees, 66,375 Markdown emitter outputs and 108 formatter
+pairs**, plus per-line style ranges and rendered-frame/cache-close assertions.
+Their `ParserShapes` arrays match exactly. Generated summaries are saved beside
+the reports under ignored `artifacts/measurements`.
+
+Matching current phases across those reports isolate this batch; historical
+frozen parser/classifier pairs include preceding passes:
+
+| Workload | UI allocated MiB before → after | Median ms before → after |
+| --- | ---: | ---: |
+| Block parsing, 5,000 ordinary notes | 2.975 → 2.670 | 5.69 → 6.02 |
+| Block parsing, 5,000 mixed Markdown notes | 4.951 → 4.913 | 2.99 → 3.46 |
+| Block parsing, 5,000 indented Markdown notes | 5.056 → 5.018 | 3.46 → 3.62 |
+| Block parsing, 250 long notes | 2.054 → 2.039 | 1.14 → 1.10 |
+| Compose HTML, 5,000 ordinary notes | 9.322 → 8.979 | 19.09 → 17.29 |
+| Compose HTML, 5,000 mixed Markdown notes | 12.019 → 11.976 | 13.06 → 13.43 |
+| Compose HTML, 5,000 indented Markdown notes | 12.154 → 12.111 | 10.53 → 12.10 |
+| Compose HTML, 250 long notes | 6.192 → 6.174 | 3.70 → 4.43 |
+
+Ordinary block-parser allocation falls **10.3%** and complete Compose HTML falls
+**3.7%**. Mixed/indented parser reductions are under 1%, consistent with their
+12.5% single-root share; their complete HTML reductions are also under 1%.
+Helper-only style-target allocation for mixed and indented Markdown falls
+**0.434 MiB → 0**, while ordinary/long calls remain at zero. Helper medians fall
+**0.446 → 0.304 ms** and **0.635 → 0.449 ms** respectively.
+
+This is an allocation improvement, not a universal CPU speedup. Several parser
+and HTML medians rise; ordinary Compose ranges are **15.55–19.41 ms before /
+6.11–29.00 ms after**. Only three samples were taken, stage order remains fixed,
+and these intervals cannot be added to estimate complete window costs. Native
+renderer/compositor behavior and retained-memory/leak measurements remain
+separate. Production source grows **46 additions / 36 removals, net +10 lines**
+in the existing Markdown file; no new production class or package was added.
+
+Validation: the final restored-source Release run passed **1,742 tests / 23
+skipped / 0 failed**, including 13 new ownership/allocation cases. These cover
+single-root independence, promotion/order, 4,000-root notes, overflowing ordered
+starts, retained text, fence-aware heading output, and zero-allocation structured
+style/fence checks. The earlier 200-test focused Markdown/Compose run also passed.
+Raw results are preserved under ignored `artifacts/test-results/markdown-ownership`.
+
+The full suite also exposed intermittent UI failures: the focus-save Board edit
+case failed in two runs, while its 15-case focused rerun passed. A control run
+with committed `3266f5d` Markdown code instead failed the ungrouped moving-picture
+viewport case. The final optimized run passed both. These observations establish
+suite instability, not a diagnosis or proof that either failure cannot involve
+timing changes. No UI test or production workflow was changed to obtain a pass;
+draft-saving and viewport test determinism need a separate investigation.
+
 ## Implementation order exposed by the measurements
 
 1. **Completed: Compose selection state and virtualized rows.** The follow-up
@@ -797,9 +872,14 @@ separately from those temporary values before adding another abstraction.
 9. **Completed: span-based Markdown classification.** Helper profiling, an
    indented corpus, structural/style parity and complete workloads verify the
    reduction above. CPU timings remain workload-dependent.
-10. **Profile remaining parser collections and discarded content values.**
-    Root/paragraph containers and successful helper outputs remain candidates.
-    Distinguish required AST strings/storage from temporary values before editing.
+10. **Completed: lazy parser root storage and discarded helper spans.**
+    Root-shape counts, tree/output parity and complete workloads verify the
+    allocation change above; paragraph/quote/list children retain their storage.
+11. **Investigate intermittent UI test behavior.** Focus-save draft and moving-
+    picture viewport cases failed in separate full runs but passed in the final
+    run. Diagnose event ordering and fixture readiness before further UI changes.
+12. **Profile remaining paragraph/line ownership only if material.** Separate
+    required AST storage from temporary values before adding another abstraction.
 
 No timing thresholds have been added to portable tests. Native renderer/focus
 smoke checks and broader hardware/real-data measurements remain separate from
@@ -867,6 +947,13 @@ The classification follow-up adds helper stages and indented Markdown:
 ```powershell
 dotnet run --project tools/BoardComposeLoadProbe -c Release -- --classification-stages --parser-stages --markdown-stages --compare-formatters --scroll-images --expand-preview --counts=250,1000,5000 --image-counts=25,100,250 --repetitions=3 --output=artifacts/measurements/markdown-classification-after.json
 python tools/BoardComposeLoadProbe/summarize.py artifacts/measurements/markdown-classification-after.json
+```
+
+The ownership follow-up uses the same stages and records root-shape counts:
+
+```powershell
+dotnet run --project tools/BoardComposeLoadProbe -c Release -- --classification-stages --parser-stages --markdown-stages --compare-formatters --scroll-images --expand-preview --counts=250,1000,5000 --image-counts=25,100,250 --repetitions=3 --output=artifacts/measurements/markdown-ownership-after.json
+python tools/BoardComposeLoadProbe/summarize.py artifacts/measurements/markdown-ownership-after.json
 ```
 
 The JSON and generated `.summary.md` live under ignored `artifacts/measurements`.
