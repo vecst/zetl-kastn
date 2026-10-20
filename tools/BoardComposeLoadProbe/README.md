@@ -168,6 +168,26 @@ final reports for this batch. Historical paired baselines retain earlier assembl
 projection/task strategies, so their cumulative differences do not isolate this
 preparation change.
 
+`--parser-stages` adds frozen/current block-parser and standalone inline-parser
+intervals and ensures the mixed Markdown fixture is present. The baseline freezes
+the parser from checkpoint `850b302`; AST types and wiki-token decoding stay
+shared. It is compiled only by the probe and tests. Stage order is fixed and both
+parsers warm on ten notes. Returned ASTs are fingerprinted outside the intervals,
+including every node, property, line, child boundary and length-prefixed text.
+Concrete collection storage is outside the read-only AST contract.
+
+```powershell
+dotnet run --project tools/BoardComposeLoadProbe -c Release -- --parser-stages --markdown-stages --compare-formatters --scroll-images --expand-preview --counts=250,1000,5000 --image-counts=25,100,250 --repetitions=3 --output=artifacts/measurements/markdown-parser-after.json
+python tools/BoardComposeLoadProbe/summarize.py artifacts/measurements/markdown-parser-after.json
+```
+
+Preserve `markdown-parser-before.json`. Frozen/current parser pairs in the after
+report isolate parser work; matching current Formatted HTML phases across the
+two reports include the full Compose effect. Existing emitter/assembly baselines
+share the current parser, so they do not reconstruct historical parser allocation.
+Changing read-only AST collection storage can also change emission traversal
+allocation; parser and emission phases overlap and must not be added together.
+
 Default mode uses Avalonia.Headless **with its dummy drawing disabled**, plus
 Skia. The probe validates that a rendered frame exists. PNG decoding, fonts,
 controls, layout and rendering are real, but the window manager/compositor are

@@ -818,6 +818,40 @@ baseline scope. Markdown parsing is unchanged at 4.005/6.883 MiB for ordinary/
 mixed 5,000-note workloads, making parser line/inline allocation the next target.
 Native focus/compositor checks remain separate.
 
+### Markdown parser line and inline allocations — implemented (October 20)
+
+The accumulated cleanup through HTML preparation was committed as **`850b302`**,
+after 1,709 Release tests passed with 23 skips and the working tree was clean.
+This parser follow-up is a separate change.
+
+- [x] Block parsing reads original line slices without a normalized note copy or
+  split array. Empty/trailing lines and CRLF boundaries retain their behavior.
+  CR/LF/NEL/FF/LS/PS normalize as before; vertical tabs remain literal, including
+  inside code fences. Inline parsing uses compact read-only results for empty/
+  plain spans; syntax-bearing spans retain the existing parser.
+- [x] A frozen parser from `850b302` lives only in the probe/tests. Fingerprints
+  compare all nodes, properties, line/child boundaries and length-prefixed values,
+  independent of concrete collection storage. Existing AST types and wiki-token
+  decoding remain shared. Full Release suite: **1,720 passed / 23 skipped /
+  0 failed**, including 2,000 malformed/nested cases and line-ending/VT boundaries.
+- [x] Before/after rendered runs each completed **1,011 phases / 69 measured
+  openings**, with **51,375 block trees / 51,375 inline trees / 51,375 Markdown
+  emitter outputs / 99 formatter pairs** matching, plus frame/cache assertions.
+  Paired block-parser allocation falls **4.005 → 3.204 MiB (~20%)** for 5,000
+  ordinary notes and **6.883 → 5.838 MiB (~15%)** for mixed Markdown. Standalone
+  ordinary inline parsing falls **0.534 → 0.229 MiB (~57%)**.
+- [x] Complete Compose HTML allocation falls **10.429 → 9.551 MiB (~8%)** for
+  ordinary notes and **14.161 → 12.906 MiB (~9%)** for mixed Markdown. Long-note
+  allocation changes by less than 1%; no general timing speedup is claimed.
+
+Production changes are **14 additions / 2 removals, net +12 lines** in the existing
+Markdown file. No new production class or package is needed; Zetl.App remains
+**54 C# files / 12,149 lines**. Solution and Release probe builds passed. See the
+[measurement report](board-compose-load-measurements.md) for stage boundaries,
+before/after paths and timing limits. Remaining parser classification, collection
+and required string ownership are candidates to profile. Native platform checks
+remain separate.
+
 ## How the application works
 
 ```mermaid

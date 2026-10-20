@@ -113,6 +113,9 @@ internal static class ZetlMarkdown
 
     private static IReadOnlyList<ZetlInline> ParseInlines(string s, int start, int end)
     {
+        if (start == end) return [];
+        if (s.AsSpan(start, end - start).IndexOfAny("`[*~") < 0)
+            return [new ZetlTextRun(s[start..end])];
         var result = new List<ZetlInline>();
         var textStart = start;
         var i = start;
@@ -264,7 +267,8 @@ internal static class ZetlMarkdown
     public static IReadOnlyList<ZetlBlock> ParseBlocks(string text)
     {
         var blocks = new List<ZetlBlock>();
-        var lines = (text ?? "").ReplaceLineEndings("\n").Split('\n');
+        text ??= "";
+        var lineStart = 0;
 
         List<IReadOnlyList<ZetlInline>>? paragraph = null;
         List<IReadOnlyList<ZetlInline>>? quote = null;
@@ -314,8 +318,16 @@ internal static class ZetlMarkdown
             FlushList();
         }
 
-        foreach (var line in lines)
+        while (lineStart <= text.Length)
         {
+            // Read original line slices without a normalized note copy or split
+            // array. Keep empty/trailing lines; CRLF is one break, VT is literal.
+            var lineBreak = text.AsSpan(lineStart).IndexOfAny("\r\n\u0085\f\u2028\u2029");
+            var lineEnd = lineBreak < 0 ? text.Length : lineStart + lineBreak;
+            var line = text[lineStart..lineEnd];
+            lineStart = lineEnd + 1;
+            if (lineStart < text.Length && text[lineEnd] == '\r' && text[lineStart] == '\n') lineStart++;
+
             // Inside a fenced code block everything is literal until the closing fence.
             if (code is not null)
             {

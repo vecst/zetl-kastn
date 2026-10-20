@@ -606,6 +606,83 @@ Markdown parsing still allocates **4.005 MiB** for 5,000 ordinary notes and
 note strings before constructing its block/inline objects. This is the next
 candidate to profile, with syntax and malformed-input behavior held fixed.
 
+## Markdown parser follow-up: line slices and compact plain-inline results
+
+After cleanup checkpoint `850b302`, the parser still allocated a normalized note
+string when line endings changed, a split-line array, and a growable inline list
+even for a single plain text run. `ParseBlocks` now reads original string slices
+one line at a time. Empty and trailing lines are retained, CRLF is one boundary,
+and CR/LF/NEL/FF/LS/PS follow the former ReplaceLineEndings behavior. Vertical tabs
+remain literal content, including in fenced code. There is no new line-enumerator
+object or production class.
+
+The inline parser returns an empty read-only result for empty text and a compact
+single-run result when a span has none of its syntax characters (backtick, bracket,
+asterisk or tilde). The existing parser handles syntax-bearing spans unchanged,
+including recursively parsed children. Whole-span plain strings retain their
+original reference. AST node types, values, ordering and line/child boundaries
+remain identical; concrete collection storage is not part of the read-only AST
+contract. Production changes total **14 additions / 2 removals, net +12 lines**
+in the existing Markdown file.
+
+`--parser-stages` records current/frozen block and standalone inline parsers using
+`MarkdownParserBaseline.cs`, captured from `850b302`. AST definitions and wiki-token
+decoding remain shared. Outside intervals, fingerprints retain every node/property,
+line and child boundary with length-prefixed text, checking structure that identical
+HTML alone could hide. Both parsers warm on ten notes. Stage order is fixed, so
+timing differences are exploratory.
+
+Before/after Release/offscreen reports each contain **1,011 phase samples / 69
+measured openings**, three repetitions. Each verifies **51,375 block trees**,
+**51,375 inline trees**, **51,375 Markdown emitter outputs** and **99 formatter
+pairs**, excluding warmup, with rendered-frame/thumbnail/cache-close assertions.
+Reports and generated summaries are `markdown-parser-before` and
+`markdown-parser-after` under `artifacts/measurements`.
+
+| Paired parser workload in after report | UI allocated MiB before → after | Median ms before → after |
+| --- | ---: | ---: |
+| Block parser, 5,000 ordinary notes | 4.005 → 3.204 | 13.24 → 6.78 |
+| Block parser, 5,000 mixed Markdown notes | 6.883 → 5.838 | 4.44 → 4.59 |
+| Block parser, 250 long notes | 2.106 → 2.066 | 1.20 → 0.63 |
+| Standalone inline parser, 5,000 ordinary notes | 0.534 → 0.229 | 8.64 → 0.61 |
+| Standalone inline parser, 5,000 mixed Markdown notes | 2.251 → 1.945 | 1.58 → 1.43 |
+
+Block-parser allocation falls **20%** for ordinary notes and **15%** for mixed
+Markdown. Standalone ordinary inline parsing falls **57%**. Long block parsing
+improves only **2%**, because its text/node strings still dominate. Standalone
+inline stages parse each whole raw note; the block parser invokes inline parsing
+on lines/children, so these phases are not additive.
+
+Matching current Compose HTML phases across the two reports show:
+
+| Complete Compose workload | UI allocated MiB before → after | Median ms before → after |
+| --- | ---: | ---: |
+| 5,000 ordinary notes | 10.429 → 9.551 | 28.72 → 17.34 |
+| 5,000 mixed Markdown notes | 14.161 → 12.906 | 13.33 → 12.75 |
+| 250 long notes | 6.247 → 6.203 | 3.27 → 3.13 |
+
+Full Compose HTML therefore allocates another **8–9%** less for ordinary/mixed
+notes, with less than 1% change for long notes. Historical emitter/assembly
+baselines share the current parser and cannot reconstruct prior parser costs.
+Compact read-only collections can also change emission traversal allocations,
+even without emitter source changes. No phase savings should be added together.
+Timing remains noisy: mixed block parsing's paired median increases despite lower
+allocation, and full ordinary HTML ranges overlap (9.33–30.36 ms before,
+16.69–27.23 ms after). No universal speedup or timing threshold is implied.
+
+Validation: full Release suite **1,720 passed / 23 skipped / 0 failed**. New cases
+cover the seven normalized line-break sequences plus literal vertical tabs,
+mixed separators, empty/trailing lines, fences, 2,000 deterministic malformed/
+nested inputs, large text and smaller plain-inline allocation with original
+string reuse. The full solution and Release probe build succeeded. Test logs
+are under ignored `artifacts/test-results/markdown-parser`. Native compositor/
+focus and platform-gated probes remain separate.
+
+The remaining parser costs include required line/node strings, collection storage
+and repeated block classification. Profile those responsibilities before another
+parser change; do not broaden syntax or replace the parser on the strength of
+this corpus alone.
+
 ## Implementation order exposed by the measurements
 
 1. **Completed: Compose selection state and virtualized rows.** The follow-up
@@ -630,9 +707,12 @@ candidate to profile, with syntax and malformed-input behavior held fixed.
 7. **Completed: HTML prefix/style preparation and printable task conversion.**
    Prefix scans and default styles allocate nothing directly; Compose converts
    tasks in its buffer before the final string. Full workload checks are above.
-8. **Profile Markdown parser line and inline allocation.** Parsing still accounts
-   for 4.005/6.883 MiB in ordinary/mixed 5,000-note workloads. Preserve syntax,
-   line-ending behavior and malformed-input fallbacks while measuring candidates.
+8. **Completed: Markdown parser line and plain-inline allocation.** Frozen syntax
+   trees and complete rendered workloads verify original line slices and compact
+   read-only results. Normalized separators and literal VT behavior are preserved.
+9. **Profile remaining parser classification and node ownership.** Ordinary/mixed
+   block parsing still allocates 3.204/5.838 MiB in this corpus. Separate required
+   content strings from repeated classification/collection work before proceeding.
 
 No timing thresholds have been added to portable tests. Native renderer/focus
 smoke checks and broader hardware/real-data measurements remain separate from
@@ -686,6 +766,13 @@ The preparation follow-up adds prefix, style and printable conversion stages:
 ```powershell
 dotnet run --project tools/BoardComposeLoadProbe -c Release -- --html-preparation --html-assembly --markdown-stages --compare-formatters --scroll-images --expand-preview --counts=250,1000,5000 --image-counts=25,100,250 --repetitions=3 --output=artifacts/measurements/html-preparation-final.json
 python tools/BoardComposeLoadProbe/summarize.py artifacts/measurements/html-preparation-final.json
+```
+
+The parser follow-up adds frozen/current block and inline phases:
+
+```powershell
+dotnet run --project tools/BoardComposeLoadProbe -c Release -- --parser-stages --markdown-stages --compare-formatters --scroll-images --expand-preview --counts=250,1000,5000 --image-counts=25,100,250 --repetitions=3 --output=artifacts/measurements/markdown-parser-after.json
+python tools/BoardComposeLoadProbe/summarize.py artifacts/measurements/markdown-parser-after.json
 ```
 
 The JSON and generated `.summary.md` live under ignored `artifacts/measurements`.

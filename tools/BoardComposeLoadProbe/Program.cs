@@ -30,6 +30,7 @@ internal static class Entry
     internal static bool MarkdownStages;
     internal static bool HtmlAssembly;
     internal static bool HtmlPreparation;
+    internal static bool ParserStages;
     internal static string Output = "artifacts/measurements/board-compose-loads.json";
 
     [STAThread]
@@ -49,6 +50,7 @@ internal static class Entry
         MarkdownStages = args.Contains("--markdown-stages");
         HtmlAssembly = args.Contains("--html-assembly");
         HtmlPreparation = args.Contains("--html-preparation");
+        ParserStages = args.Contains("--parser-stages");
         if (Counts.Length == 0 || Counts.Any(count => count is < 1 or > 10000)
             || ImageCounts.Any(count => count is < 1 or > 1000) || Repetitions is < 1 or > 5)
             throw new ArgumentException("Use 1-10000 slips, 1-1000 images and 1-5 repetitions.");
@@ -90,7 +92,7 @@ public sealed class LoadApp : ZETL.App
     {
         Console.WriteLine($"Board/Compose load probe: {(Entry.Native ? "native" : "headless offscreen")} Skia, {Entry.Repetitions} samples, data seeding excluded.");
         var warmup = Fixture.Text(Path.Combine(directory, "warmup"), 10, 1);
-        if (Entry.CompareFormatters || Entry.HtmlAssembly || Entry.HtmlPreparation) CoreSamples(warmup, 0);
+        if (Entry.CompareFormatters || Entry.HtmlAssembly || Entry.HtmlPreparation || Entry.ParserStages) CoreSamples(warmup, 0);
         await WindowSample(warmup, "Board", 0);
         if (!Entry.BoardOnly) await WindowSample(warmup, "Compose", 0);
         samples.Clear();
@@ -98,7 +100,7 @@ public sealed class LoadApp : ZETL.App
             await Case(Fixture.Text(Path.Combine(directory, $"text-{count}"), count, 1));
         await Case(Fixture.Text(Path.Combine(directory, "many-buckets"), Entry.Counts.Max(), 50));
         await Case(Fixture.Text(Path.Combine(directory, "long-text"), 250, 1, 4096));
-        if (Entry.MarkdownStages || Entry.HtmlAssembly || Entry.HtmlPreparation) await Case(Fixture.Markdown(Path.Combine(directory, "markdown"), Entry.Counts.Max()));
+        if (Entry.MarkdownStages || Entry.HtmlAssembly || Entry.HtmlPreparation || Entry.ParserStages) await Case(Fixture.Markdown(Path.Combine(directory, "markdown"), Entry.Counts.Max()));
         foreach (var count in Entry.ImageCounts)
         {
             Console.WriteLine($"Seeding {count} distinct 1024x576 images...");
@@ -179,6 +181,9 @@ public sealed class LoadApp : ZETL.App
         }
         if (Entry.MarkdownStages && selected.Count > 0)
             MarkdownAllocationStages.Run(selected.Select(item => item.Slip.Text).ToArray(),
+                (phase, action) => Record(fixture, "Core", repetition, phase, action));
+        if (Entry.ParserStages && selected.Count > 0)
+            MarkdownParserStages.Run(selected.Select(item => item.Slip.Text).ToArray(),
                 (phase, action) => Record(fixture, "Core", repetition, phase, action));
 
         void Pair(string phase, Func<string> before, Func<string> after)
@@ -331,7 +336,7 @@ public sealed class LoadApp : ZETL.App
             Runtime = RuntimeInformation.FrameworkDescription,
             OS = RuntimeInformation.OSDescription,
             UIThreadAllocationOnly = true,
-            Entry.Counts, Entry.ImageCounts, Entry.Repetitions, Entry.BoardOnly, Entry.ScrollImages, Entry.ExpandPreview, Entry.CompareFormatters, Entry.MarkdownStages, Entry.HtmlAssembly, Entry.HtmlPreparation,
+            Entry.Counts, Entry.ImageCounts, Entry.Repetitions, Entry.BoardOnly, Entry.ScrollImages, Entry.ExpandPreview, Entry.CompareFormatters, Entry.MarkdownStages, Entry.HtmlAssembly, Entry.HtmlPreparation, Entry.ParserStages,
             ComposePreviewCharacterBudget = ZetlComposePreview.MaxCharacters,
             ComposePreviewLineBudget = ZetlComposePreview.MaxLines,
             Warmup = Entry.BoardOnly ? "10 text slips; one Board; excluded" : "10 text slips; one Board and one Compose; excluded",

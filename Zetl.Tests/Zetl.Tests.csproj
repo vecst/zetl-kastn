@@ -21,6 +21,8 @@
     <Compile Include="..\tools\BoardComposeLoadProbe\MarkdownAllocationStages.cs" Link="MarkdownAllocationStages.cs" />
     <Compile Include="..\tools\BoardComposeLoadProbe\HtmlAssemblyBaseline.cs" Link="HtmlAssemblyBaseline.cs" />
     <Compile Include="..\tools\BoardComposeLoadProbe\HtmlPreparationStages.cs" Link="HtmlPreparationStages.cs" />
+    <Compile Include="..\tools\BoardComposeLoadProbe\MarkdownParserBaseline.cs" Link="MarkdownParserBaseline.cs" />
+    <Compile Include="..\tools\BoardComposeLoadProbe\MarkdownParserStages.cs" Link="MarkdownParserStages.cs" />
     <None Include="..\hotkeys.json"
           Link="hotkeys.json"
           CopyToOutputDirectory="PreserveNewest" />
