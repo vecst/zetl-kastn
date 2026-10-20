@@ -188,6 +188,32 @@ share the current parser, so they do not reconstruct historical parser allocatio
 Changing read-only AST collection storage can also change emission traversal
 allocation; parser and emission phases overlap and must not be added together.
 
+`--classification-stages` adds frozen/current `StyleTargetWithinLine` intervals
+and an `indented-markdown` fixture at the largest text count. The fixture prefixes
+each mixed-corpus line with three spaces, including code content. It exercises
+the existing parser's whitespace handling rather than adding a new syntax mode.
+The frozen classification/style-target helpers come from `3ea1569` and compile
+only into the probe/tests.
+
+Raw input lines are normalized/split outside the helper intervals. Every resulting
+nullable start/length pair is checked outside measurement. The helper includes
+fence/divider/heading/quote/list classification and content-range scanning, but
+does not build parser nodes or collections. Parser traversal takes different
+branches (including its fenced-code state), so these costs are not additive to
+whole parsing/rendering. The two helper phases have fixed order; Core warmup
+includes ten notes. Parser/formatter comparisons and real window samples still run.
+
+```powershell
+dotnet run --project tools/BoardComposeLoadProbe -c Release -- --classification-stages --parser-stages --markdown-stages --compare-formatters --scroll-images --expand-preview --counts=250,1000,5000 --image-counts=25,100,250 --repetitions=3 --output=artifacts/measurements/markdown-classification-after.json
+python tools/BoardComposeLoadProbe/summarize.py artifacts/measurements/markdown-classification-after.json
+```
+
+Preserve `markdown-classification-before.json`. Use matching current parser and
+Formatted HTML phases across these two reports for this batch's full effect.
+The older frozen parser includes preceding line/inline strategies, so its paired
+allocation difference also includes earlier optimizations. Frozen/current helper
+phases isolate classification's effect on the style-target contract.
+
 Default mode uses Avalonia.Headless **with its dummy drawing disabled**, plus
 Skia. The probe validates that a rendered frame exists. PNG decoding, fonts,
 controls, layout and rendering are real, but the window manager/compositor are

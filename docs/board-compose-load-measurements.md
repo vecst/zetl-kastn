@@ -683,6 +683,90 @@ and repeated block classification. Profile those responsibilities before another
 parser change; do not broaden syntax or replace the parser on the strength of
 this corpus alone.
 
+## Markdown classification follow-up: spans instead of trimmed temporary strings
+
+The classification helpers used string Trim/TrimStart before checking fences,
+dividers, headings, quotes and lists. Indented ordinary lines therefore created
+temporary strings even when every check failed. Divider detection also captured
+a marker in an All predicate, allocating on plain lines. Ordered-list recognition
+materialized a digit substring and enumerated it before parsing the number.
+
+These helpers now inspect trimmed spans. Only a successful match materializes the
+content/language string needed by the existing parser contract. Divider checks use
+IndexOfAnyExcept; ordered prefixes use an ASCII digit span check and span TryParse.
+Whitespace rules, quote's single optional space, heading limits, task priority,
+ASCII-only ordered prefixes, overflow fallback, culture behavior and style-target
+offsets retain their prior values. Parser node/collection ownership and inline
+syntax are unchanged. Production source is **16 additions / 20 removals, net -4
+lines** in the existing Markdown file, with no new production class/package.
+
+`--classification-stages` measures frozen/current StyleTargetWithinLine against
+prebuilt diagnostic lines. The baseline helpers come from `3ea1569`. The method
+combines classification with content-range scanning, without building AST nodes;
+actual parsing takes different branches, especially within fences. Input
+normalization/splitting and range comparisons remain outside helper intervals.
+Stage order is fixed, so the short timings are exploratory. The helper costs
+must not be added to full parsing/rendering costs.
+
+The workload now includes **5,000 indented Markdown notes**, adding three spaces
+to each line of the existing mixed corpus, including literal code. Both before/
+after Release/offscreen reports contain **1,170 phase samples / 75 measured
+openings**, three repetitions, with **66,375 block trees / 66,375 inline trees /
+66,375 Markdown emitter outputs / 108 formatter pairs** matching. Style-target
+ranges are also compared for every diagnostic line. Rendered frames, thumbnails,
+cache bounds and cache-close assertions pass. Reports and summaries are
+`markdown-classification-before` and `markdown-classification-after` under
+`artifacts/measurements`.
+
+| Paired style-target classification in after report | UI allocated MiB before → after | Median ms before → after |
+| --- | ---: | ---: |
+| 5,000 ordinary notes | 0.229 → 0 | 2.73 → 3.05 |
+| 5,000 mixed Markdown notes | 1.335 → 0.434 | 1.07 → 0.45 |
+| 5,000 indented Markdown notes | 4.497 → 0.434 | 3.90 → 0.66 |
+| 250 long notes | 0.011 → 0 | 0.07 → 0.12 |
+
+The indented helper allocation falls about **90%**; the mixed corpus falls **67%**.
+Plain/default/divider calls allocate zero bytes in warmed direct tests. Structured
+lines still create content strings under the current helper contracts; this is
+not a zero-allocation Markdown parser.
+
+Matching current phases across the separate before/after reports show:
+
+| Complete workload | UI allocated MiB before → after | Median ms before → after |
+| --- | ---: | ---: |
+| Block parsing, 5,000 ordinary notes | 3.204 → 2.975 | 5.73 → 7.65 |
+| Block parsing, 5,000 mixed Markdown notes | 5.838 → 4.951 | 3.37 → 3.65 |
+| Block parsing, 5,000 indented Markdown notes | 8.914 → 5.056 | 5.57 → 3.44 |
+| Compose HTML, 5,000 ordinary notes | 9.551 → 9.322 | 16.97 → 18.26 |
+| Compose HTML, 5,000 mixed Markdown notes | 12.906 → 12.019 | 13.08 → 13.35 |
+| Compose HTML, 5,000 indented Markdown notes | 16.011 → 12.154 | 15.04 → 12.89 |
+| Compose HTML, 250 long notes | 6.203 → 6.192 | 2.26 → 3.93 |
+
+Block-parser allocation falls **7% / 15% / 43%** for ordinary/mixed/indented notes.
+Complete Compose HTML falls about **2% / 7% / 24%** respectively. Long-note HTML
+changes by less than 1%. These numbers isolate this batch through matching current
+phases; the older frozen parser's allocation pairs include preceding optimizations.
+
+This is an allocation improvement, with a clear indented-corpus timing gain in
+these samples. Ordinary, mixed and long output medians rose despite allocating
+less. Ordinary Compose ranges overlap (14.59–18.37 ms before, 15.59–21.07 ms after),
+and long Compose ranges also overlap (1.91–3.02 ms before, 2.19–5.49 ms after).
+Three samples and fixed helper order do not establish a universal CPU speedup.
+No portable timing threshold was added.
+
+Validation: full Release suite **1,729 passed / 23 skipped / 0 failed**. New tests
+cover indentation and Unicode whitespace, exact style offsets, empty/malformed
+markers, 2,000 deterministic classification cases, fence-aware heading softening,
+ASCII versus Unicode ordered prefixes, culture/overflow behavior, complete syntax
+trees and direct zero-allocation plain/divider calls. Solution and Release probe
+builds passed; raw test results are under ignored
+`artifacts/test-results/markdown-classification`. Native focus/compositor behavior
+and platform-gated probes remain separate.
+
+Remaining candidates are root/paragraph collection ownership and content strings
+materialized by helpers whose callers discard them. Measure required AST storage
+separately from those temporary values before adding another abstraction.
+
 ## Implementation order exposed by the measurements
 
 1. **Completed: Compose selection state and virtualized rows.** The follow-up
@@ -710,9 +794,12 @@ this corpus alone.
 8. **Completed: Markdown parser line and plain-inline allocation.** Frozen syntax
    trees and complete rendered workloads verify original line slices and compact
    read-only results. Normalized separators and literal VT behavior are preserved.
-9. **Profile remaining parser classification and node ownership.** Ordinary/mixed
-   block parsing still allocates 3.204/5.838 MiB in this corpus. Separate required
-   content strings from repeated classification/collection work before proceeding.
+9. **Completed: span-based Markdown classification.** Helper profiling, an
+   indented corpus, structural/style parity and complete workloads verify the
+   reduction above. CPU timings remain workload-dependent.
+10. **Profile remaining parser collections and discarded content values.**
+    Root/paragraph containers and successful helper outputs remain candidates.
+    Distinguish required AST strings/storage from temporary values before editing.
 
 No timing thresholds have been added to portable tests. Native renderer/focus
 smoke checks and broader hardware/real-data measurements remain separate from
@@ -773,6 +860,13 @@ The parser follow-up adds frozen/current block and inline phases:
 ```powershell
 dotnet run --project tools/BoardComposeLoadProbe -c Release -- --parser-stages --markdown-stages --compare-formatters --scroll-images --expand-preview --counts=250,1000,5000 --image-counts=25,100,250 --repetitions=3 --output=artifacts/measurements/markdown-parser-after.json
 python tools/BoardComposeLoadProbe/summarize.py artifacts/measurements/markdown-parser-after.json
+```
+
+The classification follow-up adds helper stages and indented Markdown:
+
+```powershell
+dotnet run --project tools/BoardComposeLoadProbe -c Release -- --classification-stages --parser-stages --markdown-stages --compare-formatters --scroll-images --expand-preview --counts=250,1000,5000 --image-counts=25,100,250 --repetitions=3 --output=artifacts/measurements/markdown-classification-after.json
+python tools/BoardComposeLoadProbe/summarize.py artifacts/measurements/markdown-classification-after.json
 ```
 
 The JSON and generated `.summary.md` live under ignored `artifacts/measurements`.

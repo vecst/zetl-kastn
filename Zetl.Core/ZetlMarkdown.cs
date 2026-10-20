@@ -581,7 +581,7 @@ internal static class ZetlMarkdown
     private static bool IsCodeFence(string line, out string language)
     {
         language = "";
-        var trimmed = line.TrimStart();
+        var trimmed = line.AsSpan().TrimStart();
         if (!trimmed.StartsWith("```", StringComparison.Ordinal))
         {
             return false;
@@ -599,21 +599,17 @@ internal static class ZetlMarkdown
             return false;
         }
 
-        language = rest.Trim();
+        language = rest.Trim().ToString();
         return true;
     }
 
     // A thematic break: a line of three or more of -, *, or _ (one kind), nothing else.
     private static bool IsDivider(string line)
     {
-        var trimmed = line.Trim();
-        if (trimmed.Length < 3)
-        {
-            return false;
-        }
-
-        var marker = trimmed[0];
-        return marker is '-' or '*' or '_' && trimmed.All(ch => ch == marker);
+        var trimmed = line.AsSpan().Trim();
+        return trimmed.Length >= 3
+            && (trimmed[0] is '-' or '*' or '_')
+            && trimmed.IndexOfAnyExcept(trimmed[0]) < 0;
     }
 
     // An ATX heading: 1-6 leading #, a space, then the heading text.
@@ -621,7 +617,7 @@ internal static class ZetlMarkdown
     {
         level = 0;
         content = "";
-        var trimmed = line.TrimStart();
+        var trimmed = line.AsSpan().TrimStart();
         var hashes = 0;
         while (hashes < trimmed.Length && trimmed[hashes] == '#')
         {
@@ -634,7 +630,7 @@ internal static class ZetlMarkdown
         }
 
         level = hashes;
-        content = trimmed[(hashes + 1)..].Trim();
+        content = trimmed[(hashes + 1)..].Trim().ToString();
         return true;
     }
 
@@ -642,14 +638,14 @@ internal static class ZetlMarkdown
     private static bool IsQuote(string line, out string content)
     {
         content = "";
-        var trimmed = line.TrimStart();
-        if (!trimmed.StartsWith('>'))
+        var trimmed = line.AsSpan().TrimStart();
+        if (trimmed.IsEmpty || trimmed[0] != '>')
         {
             return false;
         }
 
         var rest = trimmed[1..];
-        content = rest.StartsWith(' ') ? rest[1..] : rest;
+        content = (rest.Length > 0 && rest[0] == ' ' ? rest[1..] : rest).ToString();
         return true;
     }
 
@@ -698,7 +694,7 @@ internal static class ZetlMarkdown
         content = "";
         isChecked = false;
         number = 1;
-        var trimmed = line.TrimStart();
+        var trimmed = line.AsSpan().TrimStart();
 
         // Task: "- [ ] …" or "- [x] …" (checked first so the bullet rule does not win).
         if (trimmed.Length >= 5
@@ -711,7 +707,7 @@ internal static class ZetlMarkdown
         {
             kind = "task";
             isChecked = trimmed[3] is 'x' or 'X';
-            content = trimmed.Length > 6 ? trimmed[6..] : "";
+            content = trimmed.Length > 6 ? trimmed[6..].ToString() : "";
             return true;
         }
 
@@ -720,16 +716,16 @@ internal static class ZetlMarkdown
             || trimmed.StartsWith("* ", StringComparison.Ordinal))
         {
             kind = "bullet";
-            content = trimmed[2..];
+            content = trimmed[2..].ToString();
             return true;
         }
 
         // Ordered: "12. …".
         var dot = trimmed.IndexOf(". ", StringComparison.Ordinal);
-        if (dot > 0 && trimmed[..dot].All(char.IsAsciiDigit))
+        if (dot > 0 && !trimmed[..dot].ContainsAnyExceptInRange('0', '9'))
         {
             kind = "ordered";
-            content = trimmed[(dot + 2)..];
+            content = trimmed[(dot + 2)..].ToString();
             number = int.TryParse(trimmed[..dot], out var parsed) ? parsed : 1;
             return true;
         }

@@ -852,6 +852,38 @@ before/after paths and timing limits. Remaining parser classification, collectio
 and required string ownership are candidates to profile. Native platform checks
 remain separate.
 
+### Markdown classifier temporary allocations — implemented (October 20)
+
+- [x] Fence/divider/heading/quote/list checks now use trimmed spans and materialize
+  matched content only when their existing contract needs a string. Divider
+  detection removes a captured predicate; ordered-list prefixes use ASCII span
+  checks and span TryParse without a digit substring/enumerator. Existing syntax,
+  whitespace, style offsets, task priority, culture and overflow behavior remain.
+- [x] Frozen classification/style-target helpers from `3ea1569` live only in the
+  probe/tests. A new indented Markdown fixture measures repeated whitespace costs.
+  Full Release suite: **1,729 passed / 23 skipped / 0 failed**, including 2,000
+  classification cases, indented/Unicode whitespace, code fences, exact syntax
+  trees, heading softening, ordered starts and direct allocation checks.
+- [x] Before/after rendered runs each completed **1,170 phases / 75 measured
+  openings**, with **66,375 block trees / 66,375 inline trees / 66,375 Markdown
+  emitter outputs / 108 formatter pairs** matching, plus per-line style ranges
+  and frame/cache checks. Indented style-target classification falls
+  **4.497 → 0.434 MiB (~90%)**; ordinary classification falls **0.229 MiB → 0**.
+- [x] Block-parser allocation falls **3.204 → 2.975 MiB (~7%)** for 5,000 ordinary
+  notes, **5.838 → 4.951 MiB (~15%)** for mixed Markdown and **8.914 → 5.056 MiB
+  (~43%)** for indented Markdown. Complete Compose HTML falls **9.551 → 9.322 MiB
+  (~2%)**, **12.906 → 12.019 MiB (~7%)**, and **16.011 → 12.154 MiB (~24%)**
+  respectively. Long-note output changes by less than 1%. Several timing medians
+  rise despite reduced allocation; no general CPU speedup is claimed.
+
+Production source changes are **16 additions / 20 removals, net -4 lines** in the
+existing Markdown file. No new production class/package is needed; Zetl.App
+remains **54 C# files / 12,149 lines**. Solution and Release probe builds passed.
+The [measurement report](board-compose-load-measurements.md) records stage
+ownership, new-corpus scope, timing ranges and before/after report paths.
+Remaining root/paragraph collections and discarded helper content values need
+separate profiling. Native platform checks remain separate.
+
 ## How the application works
 
 ```mermaid
