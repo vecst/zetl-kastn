@@ -508,6 +508,20 @@ renderers, authoring, lifetime and orchestration.
   The orchestration cleanup sequence is
   complete; future performance work should follow representative measurements.
 
+## Saved-projection and picture-navigation follow-up — October 20
+
+The intermittent focus-save and moving-picture failures were reproduced as
+application reentrancy races. Workflows now await deferred snapshot application
+before reading saved targets; the reader prevents picture completion from
+starting a second reveal inside an active selection reveal. Existing owners
+retain these responsibilities. The controlled regressions and investigation are
+recorded in [the UI race follow-up](kastn-ui-race-follow-up.md).
+
+Validation: 23 focused checks, 500 save/edit cycles and 100 picture moves passed;
+the full Release suite passed **1,754 tests / 23 skipped / 0 failed**. The
+solution Release build passed. This correctness batch adds a net 43 production
+C# lines in existing owners/adapters, with no source-size or timing gain claimed.
+
 ## Final Ownership Map
 
 Reviewed October 5, 2026, after the construction/wiring cleanup. MainWindow now

@@ -27,7 +27,7 @@ internal partial class MainWindow
                 || editorState.IsDirty || editorState.ConflictCurrent is not null || !IsOnline || saving)
                 return;
 
-            if (!TrySettleSavedEditorSnapshot(context.ProjectId)
+            if (!await TrySettleSavedEditorSnapshotAsync(context.ProjectId)
                 || !(IsCurrentMutation(mutationScope) && context.IsSameSession(currentProject?.Id, editorState))) return;
 
             // A reused card may still close over an older snapshot.

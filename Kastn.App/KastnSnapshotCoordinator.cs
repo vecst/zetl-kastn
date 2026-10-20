@@ -37,6 +37,7 @@ internal sealed class KastnSnapshotCoordinator(KastnEditorState editor, Func<lon
     private Delivery? pending;
     private bool posted;
     private bool applying;
+    private TaskCompletionSource? settled;
     private volatile bool retired;
     private long ticket;
     private long publication;
@@ -74,6 +75,29 @@ internal sealed class KastnSnapshotCoordinator(KastnEditorState editor, Func<lon
         Apply(delivery);
     }
 
+    // Native callbacks can request a newer projection while Apply is still on
+    // the stack. Workflows must wait for that retained delivery before using it.
+    public Task ApplyAsync(KastnSessionSnapshot snapshot)
+    {
+        ApplyNow(snapshot);
+        lock (gate)
+            return retired || !applying && pending is null ? Task.CompletedTask
+                : (settled ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+    }
+
+    private void CompleteSettlement(Exception? failure = null)
+    {
+        TaskCompletionSource? completion;
+        lock (gate)
+        {
+            if (failure is null && (applying || pending is not null)) return;
+            completion = settled;
+            settled = null;
+        }
+        if (failure is null) completion?.TrySetResult();
+        else completion?.TrySetException(failure);
+    }
+
     private Delivery? Admit(KastnSessionSnapshot snapshot)
     {
         if (retired || snapshot.PublicationVersion > 0
@@ -103,7 +127,8 @@ internal sealed class KastnSnapshotCoordinator(KastnEditorState editor, Func<lon
             delivery = pending;
             pending = null;
         }
-        if (delivery is not null) Apply(delivery);
+        try { if (delivery is not null) Apply(delivery); }
+        finally { CompleteSettlement(); }
     }
 
     private void Apply(Delivery delivery)
@@ -116,6 +141,7 @@ internal sealed class KastnSnapshotCoordinator(KastnEditorState editor, Func<lon
         var plan = new KastnSnapshotPlan(delivery.Snapshot, delivery.Snapshot.Project?.Id != appliedProject,
             delivery.ServerEpoch != appliedServerEpoch, delivery.ProjectEpoch != appliedProjectEpoch);
         applying = true;
+        Exception? failure = null;
         try
         {
             using var update = effects.EnterUpdate();
@@ -141,6 +167,7 @@ internal sealed class KastnSnapshotCoordinator(KastnEditorState editor, Func<lon
             appliedServerEpoch = delivery.ServerEpoch;
             appliedProject = delivery.Snapshot.Project?.Id;
         }
+        catch (Exception ex) { failure = ex; throw; }
         finally
         {
             applying = false;
@@ -150,8 +177,13 @@ internal sealed class KastnSnapshotCoordinator(KastnEditorState editor, Func<lon
                 if (!retired && pending is not null && !posted) { posted = true; post = true; }
             }
             if (post) dispatch(Drain);
+            CompleteSettlement(failure);
         }
     }
 
-    public void Retire() { lock (gate) { retired = true; pending = null; } }
+    public void Retire()
+    {
+        lock (gate) { retired = true; pending = null; }
+        CompleteSettlement();
+    }
 }

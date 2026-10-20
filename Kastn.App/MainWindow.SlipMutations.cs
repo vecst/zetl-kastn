@@ -14,7 +14,7 @@ internal partial class MainWindow
         using var preparation = mutations.TryPrepare(KastnMutationPreparation.Move);
         if (preparation is null || ids.Count == 0) return;
         if (!await SaveEditorAsync() || !IsCurrentMutation(context) || editorState.IsDirty
-            || !TrySettleSavedEditorSnapshot(context.ProjectId) || !IsCurrentMutation(context)
+            || !await TrySettleSavedEditorSnapshotAsync(context.ProjectId) || !IsCurrentMutation(context)
             || ProjectIndex.Bucket(destinationId) is not { } bucket || KastnWorkbench.IsDeletedBucket(bucket)) return;
         var targets = currentProject!.Slips.Where(s => ids.Contains(s.Id) && !IsSlipInDeleted(s)).ToArray();
         if (targets.Length == 0) return;
@@ -59,7 +59,7 @@ internal partial class MainWindow
         { statusText.Text = "Create a regular bucket before restoring this slip."; return; }
         using var preparation = mutations.TryPrepare(KastnMutationPreparation.Restore);
         if (preparation is null || !await SaveEditorAsync() || !IsCurrentMutation(context) || editorState.IsDirty
-            || !TrySettleSavedEditorSnapshot(context.ProjectId) || !IsCurrentMutation(context)
+            || !await TrySettleSavedEditorSnapshotAsync(context.ProjectId) || !IsCurrentMutation(context)
             || ProjectIndex.Slip(selected.Id) is not { } slip || !IsSlipInDeleted(slip)
             || ProjectIndex.Bucket(destinationId) is not { } bucket || KastnWorkbench.IsDeletedBucket(bucket)) return;
         using var busy = mutations.TryBeginWrite();
@@ -93,7 +93,7 @@ internal partial class MainWindow
         using var preparation = mutations.TryPrepare(KastnMutationPreparation.Delete);
         if (preparation is null || ids.Count == 0 || !await SaveEditorAsync()
             || !IsCurrentMutation(context) || editorState.IsDirty
-            || !TrySettleSavedEditorSnapshot(context.ProjectId) || !IsCurrentMutation(context)) return;
+            || !await TrySettleSavedEditorSnapshotAsync(context.ProjectId) || !IsCurrentMutation(context)) return;
         var targets = currentProject!.Slips.Where(s => ids.Contains(s.Id) && !IsSlipInDeleted(s)).ToArray();
         if (targets.Length == 0 || !await confirm(targets.Length) || !IsCurrentMutation(context)
             || editorState.IsDirty || editorState.ConflictCurrent is not null) return;

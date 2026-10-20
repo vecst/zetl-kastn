@@ -923,6 +923,28 @@ comparisons, root distribution, timing limits and reproduction commands. Remaini
 paragraph/line ownership should be profiled only if its cost justifies more code.
 Native platform checks remain separate.
 
+### Intermittent Kastn UI failures — reproduced and corrected (October 20)
+
+The previous checkpoint's focus-save and moving-picture failures were application
+reentrancy races. A saved draft could reach the editor/controller before the
+window finished its deferred snapshot projection; the Board dialog then read an
+older target. Workflows now await the existing snapshot coordinator and recheck
+their editor/project state. Picture completion could also restore a scroll anchor
+inside an unfinished selection reveal; the reader now lets that reveal own the
+offset until it returns.
+
+Twelve permanent regression cases cover those controlled orderings, newer
+writing/selection/project/disconnect/close interruptions, coalescing, retirement,
+navigation rejection and failed projection recovery. The 23-case focused run
+passed; the full Release suite passed **1,754 tests / 23 skipped / 0 failed**,
+and the solution Release build passed. A separate repeat harness passed
+**500 save/edit cycles / 100 picture moves** and was removed from the normal
+test project afterward. This is a
+correctness change with **net +43 production C# lines** in existing Kastn owners
+and adapters. Zetl.App's source inventory is unchanged. The
+[UI race follow-up](kastn-ui-race-follow-up.md) records the evidence, negative
+controls, full-suite checkpoint and reproduction commands.
+
 ## How the application works
 
 ```mermaid

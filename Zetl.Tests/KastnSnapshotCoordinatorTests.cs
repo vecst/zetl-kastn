@@ -141,6 +141,73 @@ public class KastnSnapshotCoordinatorTests
         Assert.Equal(changed ? 8 : 1, h.Editor.Revision);
     }
 
+    [Fact]
+    public async Task ReentrantWorkflowsWaitForTheLatestProjectionAndReleasedUpdateScope()
+    {
+        var h = new Harness();
+        Task? first = null, second = null;
+        h.OnProjection = () =>
+        {
+            h.OnProjection = null;
+            first = h.Owner.ApplyAsync(Snapshot("a", 2));
+            second = h.Owner.ApplyAsync(Snapshot("a", 3));
+            h.Owner.Queue(Snapshot("a", 4));
+            h.Drain();
+            Assert.False(first.IsCompleted);
+            Assert.False(second.IsCompleted);
+        };
+        h.Owner.ApplyNow(Snapshot("a", 1));
+        Assert.False(first!.IsCompleted);
+        Assert.Equal(new long[] { 1 }, h.Rendered);
+        h.Drain();
+        await Task.WhenAll(first, second!).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(h.Updating);
+        Assert.Equal(new long[] { 1, 4 }, h.Rendered);
+        Assert.True(h.Owner.ApplyAsync(Snapshot("a", 4)).IsCompletedSuccessfully);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetirementOrNewNavigationReleasesDeferredWorkflowWaiters(bool retire)
+    {
+        var h = new Harness();
+        Task? waiting = null;
+        h.OnProjection = () =>
+        {
+            h.OnProjection = null;
+            waiting = h.Owner.ApplyAsync(Snapshot("a", 2));
+        };
+        h.Owner.ApplyNow(Snapshot("a", 1));
+        Assert.False(waiting!.IsCompleted);
+        if (retire) h.Owner.Retire();
+        else h.Navigation++;
+        h.Drain();
+        await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(h.Updating);
+        Assert.Equal(new long[] { 1 }, h.Rendered);
+    }
+
+    [Fact]
+    public async Task FailedDeferredProjectionFaultsWorkflowWaitersAndReleasesTheGuard()
+    {
+        var h = new Harness();
+        Task? waiting = null;
+        h.OnProjection = () =>
+        {
+            h.OnProjection = null;
+            waiting = h.Owner.ApplyAsync(Snapshot("a", 2));
+            h.FailProjection = true;
+        };
+        h.Owner.ApplyNow(Snapshot("a", 1));
+        Assert.Throws<InvalidOperationException>(h.Drain);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => waiting!.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(h.Updating);
+        h.FailProjection = false;
+        await h.Owner.ApplyAsync(Snapshot("a", 3));
+        Assert.Equal(new long[] { 1, 3 }, h.Rendered);
+    }
+
     private static KastnSessionSnapshot Snapshot(string projectId, long publication, string server = "one") =>
         new(KastnConnectionState.Online, "Connected", [], new()
         {

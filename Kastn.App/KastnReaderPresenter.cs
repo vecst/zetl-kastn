@@ -55,6 +55,7 @@ internal sealed class KastnReaderPresenter(StackPanel panel, ScrollViewer scroll
     private bool active;
     private bool disposed;
     private long selectionVersion;
+    private bool revealingViewport;
     private KastnReaderAppearance appearance = new(null, null, null);
 
     public void Render(KastnReaderRenderInputs inputs, string? selectedSlipId, bool force = false)
@@ -487,7 +488,9 @@ internal sealed class KastnReaderPresenter(StackPanel panel, ScrollViewer scroll
             var anchor = usesSectionViewport ? CaptureViewportAnchor() : null;
             block.Image!.Source = lease.Bitmap;
             block.PictureStatus!.IsVisible = false;
-            if (anchor is { } savedAnchor) RestoreViewportAnchor(savedAnchor);
+            // A reveal can dispatch picture completion during its own layout.
+            // It owns the offset until it returns; do not start a nested reveal.
+            if (anchor is { } savedAnchor && !revealingViewport) RestoreViewportAnchor(savedAnchor);
         }
         catch (Exception ex) when (KastnPictureCache.IsLoadFailure(ex))
         {
@@ -527,16 +530,22 @@ internal sealed class KastnReaderPresenter(StackPanel panel, ScrollViewer scroll
 
     private void ShowViewportSlip(string id)
     {
-        if (usesSectionViewport && slipSections.TryGetValue(id, out var key))
+        var wasRevealing = revealingViewport;
+        revealingViewport = true;
+        try
         {
-            sectionsViewport.ShowSlip(key);
-            scroll.UpdateLayout();
-            if (viewportGroups.TryGetValue(key, out var group)) group.ShowSlip(id);
-            else if (blocks.TryGetValue(id, out var block)) block.BringIntoView();
-            return;
+            if (usesSectionViewport && slipSections.TryGetValue(id, out var key))
+            {
+                sectionsViewport.ShowSlip(key);
+                scroll.UpdateLayout();
+                if (viewportGroups.TryGetValue(key, out var group)) group.ShowSlip(id);
+                else if (blocks.TryGetValue(id, out var block)) block.BringIntoView();
+                return;
+            }
+            foreach (var items in viewportGroups.Values)
+                if (items.ShowSlip(id)) break;
         }
-        foreach (var items in viewportGroups.Values)
-            if (items.ShowSlip(id)) break;
+        finally { revealingViewport = wasRevealing; }
     }
 
     private (string Id, double Y)? CaptureViewportAnchor()

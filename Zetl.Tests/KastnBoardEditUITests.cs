@@ -135,6 +135,74 @@ public partial class ZetlUITests
         finally { CloseWindow(window); }
     }
 
+    [AvaloniaTheory]
+    [InlineData("unchanged")]
+    [InlineData("typing")]
+    [InlineData("reselection")]
+    [InlineData("project")]
+    [InlineData("offline")]
+    [InlineData("close")]
+    public async Task BoardDialogWaitsForSavedProjectionDuringReentrantRefresh(string interruption)
+    {
+        var (window, controller, project) = WorkflowWindow();
+        try
+        {
+            var saved = project.Slips[0] with { Revision = 2, Text = "saved writing" };
+            window.editorState.AcceptSaved(saved);
+            window.slipEditor.Text = saved.Text;
+            Dispatcher.UIThread.RunJobs();
+            var latest = new KastnSessionSnapshot(KastnConnectionState.Online, "Connected", [],
+                project with { Slips = [saved, project.Slips[1]] });
+            void SetCurrent(KastnSessionSnapshot snapshot) => typeof(KastnConnectionController)
+                .GetProperty(nameof(KastnConnectionController.Current))!.SetValue(controller, snapshot);
+            SetCurrent(latest);
+            var owner = WindowField<KastnSnapshotCoordinator>(window, "snapshots");
+            Task? editing = null;
+            var opened = false;
+            window.projectTitle.PropertyChanged += (_, change) =>
+            {
+                if (change.Property != Avalonia.Controls.TextBlock.TextProperty || editing is not null) return;
+                editing = InvokeWorkflow(window, "EditBoardSlipAsync", project.Slips[0],
+                    (Func<ZetlSlipSnapshot, IReadOnlyList<ZetlBucketSnapshot>, Task<EditSlipResult?>>)((target, _) =>
+                    {
+                        opened = true;
+                        Assert.Equal(saved, target);
+                        return Task.FromResult<EditSlipResult?>(null);
+                    }));
+                Assert.False(opened);
+                Assert.False(editing.IsCompleted);
+                switch (interruption)
+                {
+                    case "typing": window.editorState.ApplyTextEdit("later writing"); break;
+                    case "reselection": window.editorState.Select(project.Slips[1]); break;
+                    case "project":
+                        var other = latest with { Project = latest.Project! with { Id = "other", Name = "Other" } };
+                        SetCurrent(other);
+                        owner.Queue(other);
+                        break;
+                    case "offline":
+                        var offline = latest with { ConnectionState = KastnConnectionState.Offline };
+                        SetCurrent(offline);
+                        owner.Queue(offline);
+                        break;
+                    case "close": CloseWindow(window); break;
+                }
+            };
+            owner.ApplyNow(
+                new(KastnConnectionState.Online, "Connected", [], project with { Name = "Reentrant refresh" }));
+            Assert.NotNull(editing);
+            await editing!.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(interruption == "unchanged", opened);
+            if (interruption == "unchanged")
+            {
+                Assert.Equal(saved.Text, window.slipEditor.Text);
+                Assert.False(window.editorState.IsDirty);
+            }
+            if (interruption == "typing") Assert.Equal("later writing", window.editorState.DraftText);
+        }
+        finally { CloseWindow(window); }
+    }
+
     public static IEnumerable<object[]> BoardCommandInterruptions =>
         (from command in new[] { "update", "move", "delete" }
          from interruption in new[] { "unchanged", "typing", "reselection", "project" }
@@ -193,10 +261,13 @@ public partial class ZetlUITests
             window.Show();
             window.projectTree.SelectedItem = window.treeProjection.Find(first.Id);
             Dispatcher.UIThread.RunJobs();
+            Assert.Equal(first.Id, window.editorState.SlipId);
             if (interruption is "focus-save" or "during-save")
             {
                 window.slipEditor.Text = "initial draft";
                 Dispatcher.UIThread.RunJobs();
+                Assert.Equal("initial draft", window.editorState.DraftText);
+                Assert.True(window.editorState.IsDirty);
                 if (interruption == "focus-save") _ = InvokeWorkflow(window, "SaveEditorAsync");
             }
             var dialogOpened = false;

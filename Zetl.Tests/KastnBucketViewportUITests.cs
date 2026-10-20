@@ -310,6 +310,59 @@ public partial class ZetlUITests
     [AvaloniaTheory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task PictureCompletionDuringSelectionRevealDoesNotReenterViewportNavigation(bool grouped)
+    {
+        var reply = new TaskCompletionSource<ZetlPictureContent?>();
+        using var pictures = new KastnPictureCache((_, _) => reply.Task);
+        using var h = new ReaderHarness(pictures: pictures);
+        var project = ManyBucketProject(100, 3, grouped);
+        var content = ReaderPictureContent() with { SlipId = "note-299", Sha256 = "note-299" };
+        project = project with { Slips = project.Slips.Select(s => s.Id == "note-299" ? s with
+            { Type = ZetlSlipType.Picture, Picture = new() { Sha256 = s.Id, Width = 1, Height = 1 } } : s).ToArray() };
+        h.Render(project);
+        SettleReader(h);
+        var completed = false;
+        var completing = false;
+        var nestedRequests = 0;
+        h.Scroll.AddHandler(Control.RequestBringIntoViewEvent, (_, _) =>
+        {
+            if (completing) { nestedRequests++; return; }
+            if (completed || !h.Reader.Blocks.ContainsKey("note-299")) return;
+            completed = true;
+            using var cached = pictures.AcquireDecoded(content, 1100);
+            var load = ReaderPictureLoad(h.Reader, "note-299");
+            completing = true;
+            try
+            {
+                reply.SetResult(content);
+                // Deliberately run the completion inside ScrollIntoView's native
+                // callback. The cached decode removes worker timing from this race.
+                var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+                while (!load.IsCompleted && DateTime.UtcNow < deadline)
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    Thread.Yield();
+                }
+                Assert.True(load.IsCompletedSuccessfully, "Picture completion should run during selection reveal.");
+            }
+            finally { completing = false; }
+        });
+        h.Reader.UpdateSelection("note-299");
+        SettleReader(h);
+        Assert.True(completed);
+        Assert.Equal(0, nestedRequests);
+        Assert.Contains("note-299", h.Reader.Blocks.Keys);
+        await SettlePictures(() => h.Reader.Blocks.Values.SelectMany(ContentControls).OfType<Image>(), h.Window);
+        Assert.Equal(1, pictures.DecodeCount);
+        h.Reader.Clear();
+        Assert.Equal(0, pictures.PinnedDecodedBytes);
+        pictures.Dispose();
+        Assert.Equal(0, pictures.DecodedResidentBytes);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task ManyBucketReaderMovingPictureOutOfLiveSmallSectionReleasesItsLease(bool grouped)
     {
         using var pictures = PictureViewportCache();

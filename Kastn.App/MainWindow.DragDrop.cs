@@ -405,7 +405,7 @@ internal partial class MainWindow
                 statusText.Text = "Save or resolve the current slip before moving things.";
                 return;
             }
-            if (!IsOnline || saving || !TrySettleSavedEditorSnapshot(plan.ProjectId)
+            if (!IsOnline || saving || !await TrySettleSavedEditorSnapshotAsync(plan.ProjectId)
                 || !(IsCurrentMutation(mutationScope) && context.IsSameSession(currentProject?.Id, editorState)) || editorState.IsDirty) return;
             if (!KastnDropPlanner.IsValid(ProjectIndex, plan))
             {

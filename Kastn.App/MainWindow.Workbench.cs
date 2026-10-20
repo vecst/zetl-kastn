@@ -154,15 +154,17 @@ internal partial class MainWindow
 
     // A save response may arrive before its posted UI projection. Settle the
     // saved baseline before a workflow captures authoritative target snapshots.
-    private bool TrySettleSavedEditorSnapshot(string projectId)
+    private async Task<bool> TrySettleSavedEditorSnapshotAsync(string projectId)
     {
         if (editorState.SlipId is not { } id) return true;
         if (ProjectIndex.Slip(id) is { } displayed && displayed.Revision >= editorState.Revision) return true;
         var latest = connection.Current;
         if (latest.Project?.Id != projectId || latest.Project.Slips.FirstOrDefault(slip => slip.Id == id) is not { } saved
             || saved.Revision < editorState.Revision) return false;
-        ApplySnapshot(latest);
-        return currentProject?.Id == projectId;
+        await snapshots.ApplyAsync(latest);
+        return currentProject?.Id == projectId && editorState.SlipId == id
+            && IsOnline && !editorState.IsDirty && editorState.ConflictCurrent is null
+            && ProjectIndex.Slip(id) is { } displayedAfter && displayedAfter.Revision >= editorState.Revision;
     }
 
     private Task<bool> SaveEditorAsync() => mutations.SaveAsync(SaveEditorCoreAsync);
@@ -1019,7 +1021,7 @@ internal partial class MainWindow
         using var preparation = mutations.TryPrepare(KastnMutationPreparation.AddSlip);
         if (preparation is null) return;
         if (!await SaveEditorAsync() || !IsCurrentMutation(context) || editorState.IsDirty
-            || !TrySettleSavedEditorSnapshot(context.ProjectId) || !IsCurrentMutation(context)) return;
+            || !await TrySettleSavedEditorSnapshotAsync(context.ProjectId) || !IsCurrentMutation(context)) return;
         var existingDraft = currentProject!.Slips.LastOrDefault(slip => slip.Source == "kastn"
             && string.Equals(slip.Title, UntitledSlipTitle, StringComparison.Ordinal)
             && string.IsNullOrWhiteSpace(slip.Text) && (targetBucketId is null || slip.BucketId == targetBucketId)
@@ -1100,7 +1102,7 @@ internal partial class MainWindow
         try
         {
             if (!await SaveEditorAsync() || !IsCurrentMutation(context) || editorState.IsDirty
-                || !TrySettleSavedEditorSnapshot(context.ProjectId) || !IsCurrentMutation(context)
+                || !await TrySettleSavedEditorSnapshotAsync(context.ProjectId) || !IsCurrentMutation(context)
                 || ProjectIndex.Bucket(bucketId) is not { } bucket || KastnWorkbench.IsDeletedBucket(bucket)) return;
             using var busy = mutations.TryBeginWrite();
             if (busy is null) return;

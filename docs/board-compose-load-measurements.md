@@ -875,9 +875,11 @@ draft-saving and viewport test determinism need a separate investigation.
 10. **Completed: lazy parser root storage and discarded helper spans.**
     Root-shape counts, tree/output parity and complete workloads verify the
     allocation change above; paragraph/quote/list children retain their storage.
-11. **Investigate intermittent UI test behavior.** Focus-save draft and moving-
-    picture viewport cases failed in separate full runs but passed in the final
-    run. Diagnose event ordering and fixture readiness before further UI changes.
+11. **Completed: investigate intermittent UI failures.** Repeated runs and
+    controlled callbacks reproduced deferred saved-projection and reentrant
+    picture-reveal races. Awaiting snapshot application and guarding reveal
+    ownership address those orderings; see the
+    [UI race follow-up](kastn-ui-race-follow-up.md) for evidence and checks.
 12. **Profile remaining paragraph/line ownership only if material.** Separate
     required AST storage from temporary values before adding another abstraction.
 
