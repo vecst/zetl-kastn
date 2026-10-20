@@ -1,3 +1,4 @@
+using System.Text;
 using ZETL.Contracts;
 
 namespace ZETL;
@@ -269,19 +270,9 @@ internal static class ZetlViewRenderer
         return groups;
     }
 
-    private static string RenderFormatted(ZetlProjectSnapshot project, IReadOnlyList<ZetlViewGroup> groups)
-    {
-        var parts = new List<string> { project.Name.Trim(), "" };
-        foreach (var group in groups)
-        {
-            parts.Add(ZetlTreeText.IndentedLine(group.Heading, group.Depth));
-            parts.AddRange(group.Slips.Select(slip =>
-                ZetlTreeText.IndentedText(SlipText(slip), group.Depth + 1)));
-            parts.Add("");
-        }
-
-        return string.Join(Environment.NewLine, parts).TrimEnd();
-    }
+    private static string RenderFormatted(ZetlProjectSnapshot project, IReadOnlyList<ZetlViewGroup> groups) =>
+        ZetlTreeText.Formatted(project.Name, groups.Select(group =>
+            (group.Heading, group.Depth, group.Slips.Select(SlipText))));
 
     private static string RenderPlain(IReadOnlyList<ZetlViewGroup> groups)
     {
@@ -616,86 +607,103 @@ internal static class ZetlViewRenderer
         var documentTitle = DocumentTitle(project, view);
         // The <title> tab label always needs a value, even when the on-page heading
         // is hidden; fall back to the project name there.
-        var headTitle = ZetlHtml.Escape((documentTitle ?? project.Name).Trim());
-        var parts = new List<string>
-        {
-            "<!DOCTYPE html>",
-            "<html lang=\"en\">",
-            "<head>",
-            "<meta charset=\"utf-8\" />",
-            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'\" />",
-            $"<title>{headTitle}</title>",
-            "<style>",
-            "body { font-family: system-ui, -apple-system, sans-serif; max-width: 48rem; "
-                + "margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }",
-            "figure { margin: 1rem 0 1.5rem; }",
-            "img { display: block; max-width: 100%; height: auto; border-radius: .35rem; }",
-            "figcaption { margin-top: .4rem; color: #666; font-size: .9rem; }",
-            "section.kastn-group { border: 1px solid #ccc; border-radius: 6px; "
-                + "padding: .1rem 1rem 1rem; margin: 1rem 0; }",
-            ".kastn-blocked-link { color: #666; text-decoration: underline dotted; cursor: not-allowed; }",
-            "</style>",
-            "</head>",
-            "<body>"
-        };
-        parts.AddRange(HtmlBodyParts(project, groups, view, pictures, preferSlipKindOverBucketKind));
-        parts.Add("</body>");
-        parts.Add("</html>");
-        return string.Join(Environment.NewLine, parts);
+        var builder = new StringBuilder();
+        builder.AppendLine("<!DOCTYPE html>")
+            .AppendLine("<html lang=\"en\">")
+            .AppendLine("<head>")
+            .AppendLine("<meta charset=\"utf-8\" />")
+            .AppendLine("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'\" />")
+            .Append("<title>");
+        ZetlHtml.AppendEscaped(builder, (documentTitle ?? project.Name).Trim());
+        builder.AppendLine("</title>")
+            .AppendLine("<style>")
+            .AppendLine("body { font-family: system-ui, -apple-system, sans-serif; max-width: 48rem; "
+                + "margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }")
+            .AppendLine("figure { margin: 1rem 0 1.5rem; }")
+            .AppendLine("img { display: block; max-width: 100%; height: auto; border-radius: .35rem; }")
+            .AppendLine("figcaption { margin-top: .4rem; color: #666; font-size: .9rem; }")
+            .AppendLine("section.kastn-group { border: 1px solid #ccc; border-radius: 6px; "
+                + "padding: .1rem 1rem 1rem; margin: 1rem 0; }")
+            .AppendLine(".kastn-blocked-link { color: #666; text-decoration: underline dotted; cursor: not-allowed; }")
+            .AppendLine("</style>")
+            .AppendLine("</head>")
+            .Append("<body>");
+        AppendHtmlBody(builder, project, groups, view, pictures, preferSlipKindOverBucketKind);
+        BeginHtmlPart(builder).AppendLine("</body>").Append("</html>");
+        return builder.ToString();
     }
 
     // The document body alone (no <html>/<head>), for surfaces that embed
     // rendered slips in their own HTML, such as Zetl's rich Compose clipboard.
     // headings=false drops the bucket headings as well as the title.
+    // A subset projection can supply a resolver covering unselected project IDs.
     public static string RenderHtmlBody(
         ZetlProjectSnapshot project,
         IReadOnlyList<ZetlSlipSnapshot> slips,
         ZetlViewDocument view,
         IReadOnlyDictionary<string, ZetlPictureContent>? pictures = null,
         bool preferSlipKindOverBucketKind = false,
-        bool headings = true) =>
-        string.Join(
-            Environment.NewLine,
-            HtmlBodyParts(project, BuildGroups(project, slips, view), view, pictures, preferSlipKindOverBucketKind, headings));
+        bool headings = true,
+        Func<string, bool>? isResolvedSlip = null,
+        bool printableTaskBoxes = false)
+    {
+        var builder = new StringBuilder();
+        AppendHtmlBody(builder, project, BuildGroups(project, slips, view), view, pictures, preferSlipKindOverBucketKind, headings, isResolvedSlip);
+        if (printableTaskBoxes) ZetlMarkdown.MakeTaskCheckboxesPrintable(builder);
+        return builder.ToString();
+    }
 
-    private static List<string> HtmlBodyParts(
+    // Separate parts with exactly the same platform newline as the former join,
+    // without a leading/trailing separator in a standalone body fragment.
+    private static StringBuilder BeginHtmlPart(StringBuilder builder)
+    {
+        if (builder.Length > 0) builder.AppendLine();
+        return builder;
+    }
+
+    private static void AppendHtmlBody(
+        StringBuilder builder,
         ZetlProjectSnapshot project,
         IReadOnlyList<ZetlViewGroup> groups,
         ZetlViewDocument view,
         IReadOnlyDictionary<string, ZetlPictureContent>? pictures,
         bool preferSlipKindOverBucketKind,
-        bool headings = true)
+        bool headings = true,
+        Func<string, bool>? isResolvedSlip = null)
     {
         var documentTitle = DocumentTitle(project, view);
-        var parts = new List<string>();
         if (documentTitle is not null)
         {
-            parts.Add($"<h1>{ZetlHtml.Escape(documentTitle)}</h1>");
+            BeginHtmlPart(builder).Append("<h1>");
+            ZetlHtml.AppendEscaped(builder, documentTitle);
+            builder.Append("</h1>");
         }
 
         // One id set for the whole render: the wiki-link resolver runs per link,
         // so a per-call scan of project.Slips would go quadratic on big projects.
-        var slipIds = project.Slips.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        isResolvedSlip ??= project.Slips.Select(s => s.Id).ToHashSet(StringComparer.Ordinal).Contains;
         foreach (var group in groups)
         {
             // A container bucket ("group") wraps its heading and slips in a bordered box.
             var isGroup = group.RenderKind == ZetlBucketRenderKinds.Group;
             if (isGroup)
             {
-                parts.Add("<section class=\"kastn-group\">");
+                BeginHtmlPart(builder).Append("<section class=\"kastn-group\">");
             }
 
             var level = group.EffectiveLevel;
             if (headings)
             {
-                parts.Add($"<h{level}{HeadingStyleAttribute(group)}>{ZetlHtml.Escape(HeadingText(group, view))}</h{level}>");
+                BeginHtmlPart(builder).Append("<h").Append(level).Append(HeadingStyleAttribute(group)).Append('>');
+                ZetlHtml.AppendEscaped(builder, HeadingText(group, view));
+                builder.Append("</h").Append(level).Append('>');
             }
 
             if (group.Slips.Count == 0)
             {
                 if (isGroup)
                 {
-                    parts.Add("</section>");
+                    BeginHtmlPart(builder).Append("</section>");
                 }
 
                 continue;
@@ -709,7 +717,7 @@ internal static class ZetlViewRenderer
             {
                 if (openKind is not null)
                 {
-                    parts.Add(openKind == ZetlBlockKinds.Ordered ? "</ol>" : "</ul>");
+                    BeginHtmlPart(builder).Append(openKind == ZetlBlockKinds.Ordered ? "</ol>" : "</ul>");
                     openKind = null;
                 }
             }
@@ -720,20 +728,29 @@ internal static class ZetlViewRenderer
                 {
                     CloseList();
                     var caption = PictureCaption(slip);
-                    var typographyStyle = SlipStyleAttribute(slip, includeAlignment: false);
                     if (pictures?.TryGetValue(slip.Id, out var picture) == true)
                     {
-                        parts.Add($"<figure id=\"{slip.Id}\"{typographyStyle}>");
-                        parts.Add($"<img src=\"{DataUri(picture)}\" alt=\"{ZetlHtml.EscapeAttribute(caption)}\" />");
+                        BeginHtmlPart(builder).Append("<figure id=\"").Append(slip.Id).Append('"');
+                        AppendSlipStyleAttribute(builder, slip, includeAlignment: false);
+                        builder.Append('>');
+                        BeginHtmlPart(builder).Append("<img src=\"").Append(DataUri(picture)).Append("\" alt=\"");
+                        ZetlHtml.AppendEscaped(builder, caption, attribute: true);
+                        builder.Append("\" />");
                         if (!string.IsNullOrWhiteSpace(slip.Text))
                         {
-                            parts.Add($"<figcaption>{ZetlHtml.Escape(slip.Text.Trim())}</figcaption>");
+                            BeginHtmlPart(builder).Append("<figcaption>");
+                            ZetlHtml.AppendEscaped(builder, slip.Text.Trim());
+                            builder.Append("</figcaption>");
                         }
-                        parts.Add("</figure>");
+                        BeginHtmlPart(builder).Append("</figure>");
                     }
                     else
                     {
-                        parts.Add($"<p id=\"{slip.Id}\"{typographyStyle}>[Picture: {ZetlHtml.Escape(caption)}]</p>");
+                        BeginHtmlPart(builder).Append("<p id=\"").Append(slip.Id).Append('"');
+                        AppendSlipStyleAttribute(builder, slip, includeAlignment: false);
+                        builder.Append(">[Picture: ");
+                        ZetlHtml.AppendEscaped(builder, caption);
+                        builder.Append("]</p>");
                     }
 
                     continue;
@@ -750,8 +767,11 @@ internal static class ZetlViewRenderer
                     or ZetlBlockKinds.Code or ZetlBlockKinds.Divider)
                 {
                     CloseList();
-                    var typographyStyle = SlipStyleAttribute(slip, includeAlignment: false);
-                    parts.Add($"<div id=\"{slip.Id}\"{typographyStyle}>" + ZetlMarkdown.BlocksToHtml(ZetlMarkdown.BlocksForNote(kind, text, EffectiveInlineStyles(slip, text)), slipIds.Contains) + "</div>");
+                    BeginHtmlPart(builder).Append("<div id=\"").Append(slip.Id).Append('"');
+                    AppendSlipStyleAttribute(builder, slip, includeAlignment: false);
+                    builder.Append('>');
+                    ZetlMarkdown.AppendBlocksHtml(builder, ZetlMarkdown.BlocksForNote(kind, text, EffectiveInlineStyles(slip, text)), isResolvedSlip);
+                    builder.Append("</div>");
                     continue;
                 }
 
@@ -762,28 +782,24 @@ internal static class ZetlViewRenderer
 
                 // Slip text is Markdown; render its paragraph/list blocks to inline
                 // HTML (the parser escapes literal runs). Literal views stay verbatim.
-                var style = SlipStyleAttribute(slip, includeAlignment: true);
                 var styledText = ZetlMarkdown.ApplyInlineStyleMarkers(text, EffectiveInlineStyles(slip, text));
-                var inner = ZetlMarkdown.BlocksToHtml(styledText, slipIds.Contains);
-                if (FirstContentLineStartsWithMarkdownListMarker(text))
-                {
-                    CloseList();
-                    parts.Add($"<div id=\"{slip.Id}\"{style}>{inner}</div>");
-                    continue;
-                }
-
+                var blocks = ZetlMarkdown.ParseBlocks(styledText);
                 var listKind = listKinds.Outer;
-                if (listKind.Length == 0)
+                if (listKind.Length == 0 || FirstContentLineStartsWithMarkdownListMarker(text))
                 {
                     CloseList();
-                    parts.Add($"<div id=\"{slip.Id}\"{style}>{inner}</div>");
+                    BeginHtmlPart(builder).Append("<div id=\"").Append(slip.Id).Append('"');
+                    AppendSlipStyleAttribute(builder, slip, includeAlignment: true);
+                    builder.Append('>');
+                    ZetlMarkdown.AppendBlocksHtml(builder, blocks, isResolvedSlip);
+                    builder.Append("</div>");
                     continue;
                 }
 
                 if (openKind != listKind)
                 {
                     CloseList();
-                    parts.Add(listKind switch
+                    BeginHtmlPart(builder).Append(listKind switch
                     {
                         ZetlBlockKinds.Ordered => "<ol>",
                         ZetlBlockKinds.Task => "<ul style=\"list-style:none;padding-left:1.1em\">",
@@ -793,23 +809,25 @@ internal static class ZetlViewRenderer
                 }
 
                 var marker = HtmlListItemMarker(listKind, listKinds.Inner, slip.Checked);
-                parts.Add($"<li id=\"{slip.Id}\"{style}>{marker}{inner}</li>");
+                BeginHtmlPart(builder).Append("<li id=\"").Append(slip.Id).Append('"');
+                AppendSlipStyleAttribute(builder, slip, includeAlignment: true);
+                builder.Append('>').Append(marker);
+                ZetlMarkdown.AppendBlocksHtml(builder, blocks, isResolvedSlip);
+                builder.Append("</li>");
             }
 
             CloseList();
             if (isGroup)
             {
-                parts.Add("</section>");
+                BeginHtmlPart(builder).Append("</section>");
             }
         }
-
-        return parts;
     }
 
     // Whether a line already begins with a Markdown list marker (bullet, task
     // checkbox, or ordered). Such a slip is emitted verbatim by the Markdown view
     // rather than wrapped in another bucket-level marker.
-    private static bool StartsWithMarkdownListMarker(string line)
+    private static bool StartsWithMarkdownListMarker(ReadOnlySpan<char> line)
     {
         var text = line.TrimStart();
         if (text.StartsWith("- ", StringComparison.Ordinal)
@@ -835,9 +853,10 @@ internal static class ZetlViewRenderer
         lines.FirstOrDefault(line => line.Trim().Length > 0) is { } first
         && StartsWithMarkdownListMarker(first);
 
-    private static bool FirstContentLineStartsWithMarkdownListMarker(string text) =>
-        FirstContentLineStartsWithMarkdownListMarker(
-            (text ?? "").ReplaceLineEndings("\n").Split('\n'));
+    // A marker cannot cross a line break. Trimming leading whitespace also skips
+    // blank lines, so only the first content prefix needs inspection.
+    public static bool FirstContentLineStartsWithMarkdownListMarker(string text) =>
+        StartsWithMarkdownListMarker(text.AsSpan());
 
     private static string EscapeMarkdownAlt(string text) =>
         text.Replace("[", "\\[").Replace("]", "\\]");
@@ -949,39 +968,37 @@ internal static class ZetlViewRenderer
     // Inline style for a slip's outer HTML block. Alignment is omitted for the
     // picture and synthesized-block paths because those paths did not previously
     // apply it; typography is still carried at the whole-slip boundary.
-    private static string SlipStyleAttribute(ZetlSlipSnapshot slip, bool includeAlignment)
+    public static void AppendSlipStyleAttribute(StringBuilder builder, ZetlSlipSnapshot slip, bool includeAlignment)
     {
-        var rules = new List<string>();
-        if (includeAlignment)
-        {
-            var align = SlipAlignment(slip);
-            if (align != "left")
-            {
-                rules.Add($"text-align:{align}");
-            }
-        }
-
+        var align = includeAlignment ? SlipAlignment(slip) : "left";
         var fontFamily = SlipFontFamily(slip);
+        var fontSize = SlipFontSize(slip);
+        var textColor = SlipTextColor(slip);
+        if (align == "left" && fontFamily.Length == 0 && fontSize == 0 && textColor.Length == 0) return;
+
+        builder.Append(" style=\"");
+        var separator = "";
+        if (align != "left")
+        {
+            builder.Append("text-align:").Append(align);
+            separator = ";";
+        }
         if (fontFamily.Length > 0)
         {
-            rules.Add($"font-family:{fontFamily}");
+            builder.Append(separator).Append("font-family:");
+            ZetlHtml.AppendEscaped(builder, fontFamily, attribute: true);
+            separator = ";";
         }
-
-        var fontSize = SlipFontSize(slip);
         if (fontSize > 0)
         {
-            rules.Add($"font-size:{fontSize}pt");
+            builder.Append(separator).Append("font-size:").Append(fontSize).Append("pt");
+            separator = ";";
         }
-
-        var textColor = SlipTextColor(slip);
         if (textColor.Length > 0)
         {
-            rules.Add($"color:{textColor}");
+            builder.Append(separator).Append("color:").Append(textColor);
         }
-
-        return rules.Count == 0
-            ? ""
-            : $" style=\"{ZetlHtml.EscapeAttribute(string.Join(';', rules))}\"";
+        builder.Append('"');
     }
 
     // The note's own block kind in a rendered view, normalized — see ZetlBlockKinds.

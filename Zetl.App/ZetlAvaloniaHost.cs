@@ -1,5 +1,4 @@
 using System.Reflection;
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
 using Avalonia;
@@ -60,27 +59,20 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
     private long comboStartedAt;
     private ChordlEventContext? comboContext;
     private readonly ChordlProcessor? processor;
-    private readonly TrayIcon trayIcon;
+    private readonly ZetlTrayController tray;
     private readonly ZetlThemeManager themeManager;
     private readonly ICaptureOriginProvider captureOriginProvider;
-    private readonly Dictionary<bool, BoardWindow> boards = [];
     private readonly ZetlControlServer controlServer;
     private ZetlMenuWindow? menuWindow;
     // Set when the keyboard couldn't be taken at startup; the tour then skips
     // hold practice instead of waiting for holds that can't happen.
     private bool shortcutsOff;
-    // The project each lane's Board showed when it last closed, for this session.
-    private readonly Dictionary<bool, string?> lastBoardProjects = [];
     private readonly object shortcutTargetsGate = new();
     private readonly Dictionary<int, object?> shortcutTargets = [];
-    private readonly string diagnosticLogPath;
+    private readonly ZetlDiagnosticLog diagnostics = new();
     private readonly string? kastnPath;
     private readonly string? ipcPipeName;
-    private readonly BlockingCollection<string> diagnosticLines = [];
-    private readonly Thread diagnosticThread;
-    private readonly List<IClickAwayDismissable> clickAwayPopups = [];
-    private readonly ZetlClickAwayWatcher clickAwayWatcher;
-    private DateTime lastTrayClickUtc = DateTime.MinValue;
+    private readonly ZetlPopupCoordinator popups;
     private bool disposed;
 
     public ZetlAvaloniaHost(
@@ -117,7 +109,7 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
         templateStore = new ZetlTemplateStore(
             dataDirectory is null ? null : Path.Combine(dataDirectory, "templates"),
             Log);
-        diagnosticLogPath = Path.Combine(
+        var diagnosticLogPath = Path.Combine(
             dataDirectory
                 ?? Path.Combine(
                     Environment.GetFolderPath(
@@ -125,13 +117,8 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
                     "Zetl"),
             "diagnostics.log");
         ZetlTrace.EnableIfFlagged(Path.GetDirectoryName(diagnosticLogPath)!);
-        diagnosticThread = new Thread(ProcessDiagnosticLines)
-        {
-            IsBackground = true,
-            Name = "Zetl diagnostics"
-        };
-        diagnosticThread.Start();
-        clickAwayWatcher = new ZetlClickAwayWatcher(OnClickOutsideApp);
+        diagnostics.Start(diagnosticLogPath);
+        popups = new ZetlPopupCoordinator(Log);
         captureOriginProvider = new WindowsCaptureOriginProvider();
 
         themeManager = new ZetlThemeManager(application);
@@ -151,7 +138,8 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
             Log,
             allowInjectedInputForTesting);
         clipboard = ZetlPlatformServices.CreateClipboard(Log);
-        imageUrlResolver = new ZetlImageUrlResolver(Log);
+        imageUrlResolver = new ZetlImageUrlResolver(Log,
+            () => TimeSpan.FromSeconds(settingsStore.Settings.DownloadTimeoutSeconds));
         var config = LoadChordlConfiguration(out var configMessage);
         configuredKeyCodes.UnionWith(config.ConfiguredKeyCodes);
         coordinator = new ZetlShortcutCoordinator(
@@ -208,13 +196,8 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
             OnComboStarted,
             OnComboEnded);
 
-        trayIcon = CreateTrayIcon();
-        // Reflect Zetl's state in the tray icon. store.Changed covers active
-        // project and bucket kind, PassThroughChanged a held Ctrl+P; UpdateTrayIcon
-        // no-ops when the effective state is unchanged, so this stays cheap
-        // despite firing often.
-        store.Changed += (_, _) => Dispatcher.UIThread.Post(UpdateTrayIcon);
-        coordinator.PassThroughChanged += () => Dispatcher.UIThread.Post(UpdateTrayIcon);
+        tray = new ZetlTrayController(store, coordinator, MenuCommands(),
+            () => ShowBoard(shifted: false), Log);
         passThroughTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         passThroughTimer.Tick += (_, _) => coordinator.ExpirePassThroughFlips();
         passThroughTimer.Start();
@@ -280,22 +263,7 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
         }
 
         Dispatcher.UIThread.Post(ShowFirstRunIfNeeded);
-        Dispatcher.UIThread.Post(() =>
-        {
-            if (disposed || !OperatingSystem.IsWindows() || trayIcon.Menu is not { } menu) return;
-            var started = Stopwatch.GetTimestamp();
-            try
-            {
-                ZetlTrayMenuWarmup.Prepare(menu);
-                Log($"Tray menu layout prepared in {Stopwatch.GetElapsedTime(started).TotalMilliseconds:0} ms.");
-            }
-            catch (Exception ex)
-            {
-                // This is an optional optimization. Leave the normal tray menu
-                // available if platform/theme initialization cannot be prepared.
-                Log($"Could not prepare tray menu layout: {ex.Message}");
-            }
-        }, DispatcherPriority.Background);
+        Dispatcher.UIThread.Post(tray.PrepareMenu, DispatcherPriority.Background);
     }
 
     public void Post(Action action)
@@ -305,7 +273,7 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
 
     public void Log(string message)
     {
-        WriteDiagnosticLine($"[{DateTime.Now:HH:mm:ss.fff}] {message}");
+        diagnostics.Log(message);
     }
 
     public void OpenBoard()
@@ -323,60 +291,20 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
         disposed = true;
         ipcServer.Dispose();
         controlServer.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(1));
-        clickAwayWatcher.Stop();
+        popups.StopWatching();
         logFlushTimer.Stop();
         passThroughTimer.Stop();
         latencySummaryTimer.Stop();
         LogLatencySummaries();
         FlushLogNotes();
-        foreach (var board in boards.Values.ToList())
-        {
-            board.Close();
-        }
+        popups.Dispose();
 
-        trayIcon.IsVisible = false;
-        trayIcon.Dispose();
+        tray.Dispose();
         notifications.Dispose();
         processor?.Dispose();
         keyboard.Dispose();
         (clipboard as IDisposable)?.Dispose();
-        diagnosticLines.CompleteAdding();
-        diagnosticThread.Join(TimeSpan.FromSeconds(1));
-    }
-
-    // Fired by the click-away watcher (UI thread) when the user clicks or
-    // moves the foreground outside Zetl's windows. Dismisses any click-away
-    // popups, covering cases the OS Deactivated event misses (e.g. clicking
-    // the bare desktop, which does not move the foreground).
-    private void OnClickOutsideApp()
-    {
-        foreach (var popup in clickAwayPopups.ToList())
-        {
-            popup.DismissFromClickAway();
-        }
-    }
-
-    private void RegisterClickAwayPopup(Window window)
-    {
-        if (window is not IClickAwayDismissable dismissable)
-        {
-            return;
-        }
-
-        if (!clickAwayPopups.Contains(dismissable))
-        {
-            clickAwayPopups.Add(dismissable);
-            clickAwayWatcher.Start();
-        }
-
-        window.Closed += (_, _) =>
-        {
-            clickAwayPopups.Remove(dismissable);
-            if (clickAwayPopups.Count == 0)
-            {
-                clickAwayWatcher.Stop();
-            }
-        };
+        diagnostics.Dispose();
     }
 
     // Zetl's menu, shared by the tray icon and the menu window that opening Zetl
@@ -419,161 +347,7 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
 
         var window = new ZetlMenuWindow(MenuCommands()) { DismissOnDeactivate = true };
         menuWindow = window;
-        ConfigureAndShowPopup(window, target: null, "Menu", () => menuWindow = null);
-    }
-
-    private TrayIcon CreateTrayIcon()
-    {
-        var menu = new NativeMenu();
-        foreach (var command in MenuCommands())
-        {
-            menu.Items.Add(command.Run is { } run ? Item(command.Label!, run) : new NativeMenuItemSeparator());
-        }
-
-        currentTrayState = ComputeTrayState();
-        var icon = new TrayIcon
-        {
-            Icon = TrayIconForState(currentTrayState),
-            ToolTipText = TrayTooltip(currentTrayState),
-            Menu = menu,
-            IsVisible = true
-        };
-        icon.Clicked += (_, _) => OnTrayIconClicked();
-        return icon;
-    }
-
-    // Tray icon state, ordered so the most attention-worthy mode wins when the
-    // two lanes differ (Replay > PassThrough > Active > Idle).
-    private enum TrayIconState
-    {
-        Idle = 0,
-        Active = 1,
-        PassThrough = 2,
-        Replay = 3
-    }
-
-    // White Z over a left-to-right gradient. Idle is a muted grey-periwinkle
-    // (solid). Active is solid green. Replay and a held Ctrl+P's pass-through
-    // fade green into the status hue (purple for replay, orange for
-    // pass-through), so "active" reads on the left while the mode shows on the
-    // right.
-    private const uint TrayIdleColor = 0x7B779C;
-    private const uint TrayActiveColor = 0x2FA565;
-    private const uint TrayReplayColor = 0x9B4FD6;
-    private const uint TrayPassThroughColor = 0xEE8A2D;
-
-    private readonly Dictionary<TrayIconState, WindowIcon> trayIcons = [];
-    private TrayIconState currentTrayState;
-
-    private TrayIconState ComputeTrayState()
-    {
-        var normal = (int)LaneTrayState(shifted: false);
-        var shift = (int)LaneTrayState(shifted: true);
-        return (TrayIconState)Math.Max(normal, shift);
-    }
-
-    private TrayIconState LaneTrayState(bool shifted)
-    {
-        if (store.GetActiveProject(shifted) is null)
-        {
-            return TrayIconState.Idle;
-        }
-
-        var bucket = store.GetActiveBucket(shifted);
-        if (bucket is null)
-        {
-            return TrayIconState.Active;
-        }
-
-        if (ZetlStateRules.IsReplayBucket(bucket))
-        {
-            return TrayIconState.Replay;
-        }
-
-        // Orange only for pass-through switched on for now; the setting itself
-        // is the normal state and doesn't tint the icon.
-        return coordinator.IsPassThroughFlipped(shifted) && coordinator.IsPassThroughOn(shifted)
-            ? TrayIconState.PassThrough
-            : TrayIconState.Active;
-    }
-
-    private void UpdateTrayIcon()
-    {
-        if (disposed)
-        {
-            return;
-        }
-
-        var state = ComputeTrayState();
-        var tooltip = TrayTooltip(state);
-        if (state == currentTrayState && tooltip == trayIcon.ToolTipText)
-        {
-            return;
-        }
-
-        currentTrayState = state;
-        trayIcon.Icon = TrayIconForState(state);
-        trayIcon.ToolTipText = tooltip;
-    }
-
-    private WindowIcon TrayIconForState(TrayIconState state)
-    {
-        if (!trayIcons.TryGetValue(state, out var icon))
-        {
-            icon = state switch
-            {
-                TrayIconState.Active => CreateTrayWindowIcon(TrayActiveColor, TrayActiveColor),
-                TrayIconState.Replay => CreateTrayWindowIcon(TrayActiveColor, TrayReplayColor),
-                TrayIconState.PassThrough => CreateTrayWindowIcon(TrayActiveColor, TrayPassThroughColor),
-                _ => CreateTrayWindowIcon(TrayIdleColor, TrayIdleColor)
-            };
-            trayIcons[state] = icon;
-        }
-
-        return icon;
-    }
-
-    // Grey means no project is armed; the idle-copy setting says whether tapped
-    // copies are still being captured (to the Journal) or left alone.
-    private string TrayTooltip(TrayIconState state)
-    {
-        return state switch
-        {
-            TrayIconState.Active => "Zetl — project active",
-            TrayIconState.Replay => "Zetl — replay mode",
-            TrayIconState.PassThrough => "Zetl — pass-through on for now",
-            _ => ZetlIdleCopyCapture.CapturesToJournal(store.Defaults.IdleCopyCapture)
-                ? "Zetl — capturing copies to the Journal"
-                : "Zetl — not capturing copies"
-        };
-    }
-
-    // Avalonia's TrayIcon exposes only a single Clicked event, so we time two
-    // clicks ourselves: a lone click does nothing (the icon is easy to hit by
-    // accident), and a double-click opens the Board. Right-click still shows the
-    // menu, which has its own Open Board item.
-    private void OnTrayIconClicked()
-    {
-        var now = DateTime.UtcNow;
-        var doubleClickMs = OperatingSystem.IsWindows()
-            ? (int)Win32Interop.GetDoubleClickTime()
-            : 500;
-        if ((now - lastTrayClickUtc).TotalMilliseconds <= doubleClickMs)
-        {
-            // Consume the pair so a triple-click isn't read as two double-clicks.
-            lastTrayClickUtc = DateTime.MinValue;
-            ShowBoard(shifted: false);
-            return;
-        }
-
-        lastTrayClickUtc = now;
-    }
-
-    private static NativeMenuItem Item(string label, Action action)
-    {
-        var item = new NativeMenuItem(label);
-        item.Click += (_, _) => action();
-        return item;
+        popups.Show(window, target: null, "Menu", () => menuWindow = null);
     }
 
     // Open Kastn from the tray: focus/restore a connected Kastn, including one
@@ -943,7 +717,7 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
             ShowInTaskbar = false,
             DismissOnDeactivate = target is not null
         };
-        ConfigureAndShowPopup(window, target, "Template picker", () =>
+        popups.Show(window, target, "Template picker", () =>
         {
             if (window.SelectedTemplate is { } template)
             {
@@ -957,38 +731,8 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
 
     private void ShowBoard(bool shifted, object? target = null)
     {
-        if (!boards.TryGetValue(shifted, out var board))
-        {
-            board = new BoardWindow(
-                store,
-                shifted,
-                templateStore,
-                OpenInKastn,
-                CreateProjectFromTemplate)
-            {
-                ShowInTaskbar = false,
-                RememberedProjectId = lastBoardProjects.GetValueOrDefault(shifted)
-            };
-            var lane = shifted;
-            // Restore on Closing (before the window vanishes) so focus hands off
-            // directly, without Windows flashing whatever it picks first.
-            board.Closing += (_, _) =>
-            {
-                lastBoardProjects[lane] = board.ShownProjectId;
-                if (!board.ClosedByDeactivate)
-                {
-                    ZetlForegroundService.RestoreTarget(board.ForegroundTarget, Log);
-                }
-            };
-            board.Closed += (_, _) => boards.Remove(lane);
-            RegisterClickAwayPopup(board);
-            boards[lane] = board;
-        }
-
-        board.ForegroundTarget = target;
-        board.DismissOnDeactivate = target is not null;
-        board.ShowActiveProject();
-        PositionAndActivate(board, target);
+        popups.ShowBoard(shifted, target, () => new BoardWindow(
+            store, shifted, templateStore, OpenInKastn, CreateProjectFromTemplate));
         TellTutorial(ZetlTutorialSignal.BoardOpened);
     }
 
@@ -1022,7 +766,7 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
             ShowInTaskbar = false,
             DismissOnDeactivate = target is not null
         };
-        ConfigureAndShowPopup(window, target, "Capture", () =>
+        popups.Show(window, target, "Capture", () =>
         {
             Log(
                 "Capture popup closed: "
@@ -1078,7 +822,7 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
             ShowInTaskbar = false,
             DismissOnDeactivate = target is not null
         };
-        ConfigureAndShowPopup(window, target, "Compose", () =>
+        popups.Show(window, target, "Compose", () =>
         {
             if (window.Headings != settingsStore.Settings.ComposeHeadings)
             {
@@ -1090,18 +834,7 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
                 "Compose popup closed: "
                 + $"saved={window.Saved}, "
                 + $"deactivate={window.ClosedByDeactivate}.");
-            var outcome = coordinator.CompleteCompile(
-                request,
-                new ZetlCompileResult(
-                    window.Saved,
-                    window.CompiledText,
-                    window.SaveToBucket,
-                    window.DestinationProject,
-                    window.DestinationBucketName,
-                    window.Flatten,
-                    window.SelectedNoteTexts,
-                    window.PasteNow,
-                    window.CompiledHtml));
+            var outcome = coordinator.CompleteCompile(request, window.Result);
             if (outcome == ZetlCompileOutcome.PasteNow)
             {
                 ZetlForegroundService.RestoreTarget(target, Log);
@@ -1119,38 +852,6 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
                 ZetlForegroundService.RestoreTarget(target, Log);
             }
         });
-    }
-
-    // Shared transient-popup wiring: register click-away dismissal, log the
-    // activation lifecycle, then position and steal the foreground. The caller's
-    // onClosed owns completion, foreground restore, and the close log. It runs on
-    // Closing (not Closed) so the foreground restore happens while the popup
-    // still owns the foreground — otherwise the window vanishes first and Windows
-    // briefly flashes whatever it picks before the restore lands.
-    private void ConfigureAndShowPopup(
-        Window window,
-        object? target,
-        string logName,
-        Action onClosed)
-    {
-        RegisterClickAwayPopup(window);
-        window.Opened += (_, _) => Log($"{logName} popup opened.");
-        window.Activated += (_, _) => Log($"{logName} popup activated.");
-        window.Deactivated += (_, _) => Log($"{logName} popup deactivated.");
-        window.Closing += (_, _) => onClosed();
-        PositionAndActivate(window, target);
-    }
-
-    // Place a window near the top sixth of the working area and bring it to the
-    // foreground, taking over from the captured shortcut target when present.
-    private void PositionAndActivate(Window window, object? target)
-    {
-        ZetlWindowPlacement.CaptureContext(window, ZetlForegroundService.GetWindowsHandle(target));
-        ZetlWindowPlacement.FitToScreen(window);
-        ZetlWindowActivation.Show(
-            window,
-            activationTarget: target,
-            log: Log);
     }
 
     private async Task ShowProjectSetupAsync()
@@ -1177,9 +878,6 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
         ShowBoard(shifted: false);
     }
 
-    // Create a project from a template through the same domain operations Kastn
-    // uses — CreateProject (which applies bucket settings) plus AddSlip for any
-    // consumable seeds — so both apps produce equivalent projects from one template.
     private void OnProjectServiceProjectChanged(object? sender, ZetlProjectChangedEvent change)
     {
         if (change.ChangeKind != ZetlChangeKind.Created || change.EntityKind != ZetlEntityKind.Project)
@@ -1198,6 +896,8 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
         Dispatcher.UIThread.Post(() => notifications.Show($"Activated '{name}' in Zetl."));
     }
 
+    // Both apps use the same seed payloads through the sole writer. The local
+    // host retains its synchronous creation, notification and settings policy.
     private ZetlProject? CreateProjectFromTemplate(
         ZetlTemplateDocument template,
         string name,
@@ -1220,33 +920,11 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
             return null;
         }
 
-        foreach (var bucket in template.Buckets.Where(
-            bucket => bucket.Seeds.Count > 0 || bucket.Cards.Count > 0))
+        foreach (var seed in ZetlTemplateSeedPlan.Create(template, snapshot, StringComparer.Ordinal))
         {
-            var target = snapshot.Buckets.FirstOrDefault(
-                item => string.Equals(item.Name, bucket.Name, StringComparison.Ordinal));
-            if (target is null)
-            {
-                continue;
-            }
-
-            var cards = bucket.Seeds
-                .Select(text => new ZetlTemplateSlipDocument { Text = text })
-                .Concat(bucket.Cards);
-            foreach (var card in cards)
-            {
-                projectService.Execute(ZetlCommandEnvelope.Create(
-                    Guid.NewGuid().ToString("N"),
-                    ZetlCommandKind.AddSlip,
-                    new AddSlipCommand
-                    {
-                        BucketId = target.Id,
-                        Title = card.Title,
-                        Text = card.Text,
-                        Source = "template"
-                    },
-                    snapshot.Id));
-            }
+            if (seed.Command is null) continue;
+            projectService.Execute(ZetlCommandEnvelope.Create(
+                Guid.NewGuid().ToString("N"), ZetlCommandKind.AddSlip, seed.Command, snapshot.Id));
         }
 
         settingsStore.Settings.LastTemplateId = template.Id;
@@ -1270,59 +948,12 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
 
         ApplyStartAtLogin(window.StartAtLogin);
 
-        var settings = settingsStore.Settings;
-        settings.ToastDisplayMs = window.ToastDisplayMs;
-        settings.AutoCaptureOnCopy = window.AutoCaptureOnCopy;
-        settings.PassThrough = window.PassThrough;
-        settings.QuickNoteToClipboard = window.QuickNoteToClipboard;
-        settings.ReplayResumeClipboard = window.ReplayResumeClipboard;
-        settings.CaptureOriginDetail = window.CaptureOriginDetail;
-        settings.DefaultProjectBuckets =
-            ZetlBucketDefaults.ResolveProjectBuckets(window.DefaultProjectBuckets).ToList();
-        settings.DefaultCompileMode = window.DefaultCompileMode;
-        settings.ComposeCtrlEnterPastes = window.ComposeCtrlEnterPastes;
-        settings.DefaultTsvRowLength = window.DefaultTsvRowLength;
-        settings.DayStartHour = window.DayStartHour;
-        settings.JournalAutoReturnHours = window.JournalAutoReturnHours;
-        settings.IdleCopyCapture = window.IdleCopyCapture;
-        settings.HoldActionRules = window.HoldActionRules;
-        settings.PopupPosition = window.PopupPosition;
-        settings.PopupOpacityPercent = window.PopupOpacityPercent;
-        settings.HoldIndicatorStyle = window.HoldIndicatorStyle;
-        settings.HoldIndicatorPosition = window.HoldIndicatorPosition;
-        settings.JournalInterval = window.JournalInterval;
-        settings.KastnAutosave = window.KastnAutosave;
-        settings.KastnStartup = window.KastnStartup;
-        settings.KastnDefaultViewId = window.KastnDefaultViewId;
-        settings.KastnMainLaneLabel = window.KastnMainLaneLabel;
-        settings.KastnAlternateLaneLabel = window.KastnAlternateLaneLabel;
-        settings.KastnMinimizeAfterTemplate = window.KastnMinimizeAfterTemplate;
-        settings.KastnTemporaryTemplateLaneDefault = window.KastnTemporaryTemplateLaneDefault;
-        settings.KastnCloseToTray = window.KastnCloseToTray;
-        settings.KastnPreferSlipKindOverBucketKind = window.KastnPreferSlipKindOverBucketKind;
-
-        // Map new advanced settings
-        settings.LogRetentionDays = window.LogRetentionDays;
-        settings.LogMaxNotesPerDay = window.LogMaxNotesPerDay;
-        settings.LogFlushIntervalMs = window.LogFlushIntervalMs;
-        settings.MaxUndoActions = window.MaxUndoActions;
-        settings.UntitledSlipTitle = window.UntitledSlipTitle;
-        settings.MaxSlipLabelLength = window.MaxSlipLabelLength;
-        settings.PdfPageFormat = window.PdfPageFormat;
-        settings.PdfFontSize = window.PdfFontSize;
-        settings.HoldDelayMs = window.HoldDelayMs;
-        settings.RepeatSuppressionDelayMs = window.RepeatSuppressionDelayMs;
-        settings.ClipboardPollIntervalMs = window.ClipboardPollIntervalMs;
-        settings.ClipboardObservationTimeoutMs = window.ClipboardObservationTimeoutMs;
-        settings.AutoCaptureClipboardTimeoutMs = window.AutoCaptureClipboardTimeoutMs;
-        settings.PopClipboardDelayMs = window.PopClipboardDelayMs;
-        settings.ReplayClipboardRestoreDelayMs = window.ReplayClipboardRestoreDelayMs;
-        settings.DownloadTimeoutSeconds = window.DownloadTimeoutSeconds;
+        window.ApplyTo(settingsStore.Settings);
 
         settingsStore.Save();
         ApplySettings();
         // The idle tooltip names the idle-copy setting, which may have just changed.
-        UpdateTrayIcon();
+        tray.Refresh();
         notifications.Show("Settings saved.");
     }
 
@@ -1436,65 +1067,6 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
                 TaskScheduler.Default);
     }
 
-    private void WriteDiagnosticLine(string line)
-    {
-        try
-        {
-            diagnosticLines.Add(line);
-        }
-        catch (InvalidOperationException)
-        {
-            // Shutdown can complete the queue while a final callback is logging.
-        }
-    }
-
-    private void ProcessDiagnosticLines()
-    {
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(
-                Path.GetFullPath(diagnosticLogPath))!);
-            TrimDiagnosticLog();
-            using var writer = new StreamWriter(
-                diagnosticLogPath,
-                append: true)
-            {
-                AutoFlush = true
-            };
-            foreach (var line in diagnosticLines.GetConsumingEnumerable())
-            {
-                writer.WriteLine(line);
-            }
-        }
-        catch
-        {
-            // Diagnostics must never interfere with keyboard handling.
-        }
-    }
-
-    // The log appends across every run, so cap it at startup: when it
-    // outgrows 1 MB, keep only the most recent quarter so there is always
-    // recent history to debug with but the file cannot grow without bound.
-    private void TrimDiagnosticLog()
-    {
-        const long maxLogBytes = 1_000_000;
-        var info = new FileInfo(diagnosticLogPath);
-        if (!info.Exists || info.Length <= maxLogBytes)
-        {
-            return;
-        }
-
-        var bytes = File.ReadAllBytes(diagnosticLogPath);
-        var keepFrom = bytes.Length - (int)(maxLogBytes / 4);
-        // Start at the first whole line inside the kept window.
-        while (keepFrom < bytes.Length && bytes[keepFrom - 1] != (byte)'\n')
-        {
-            keepFrom++;
-        }
-
-        File.WriteAllBytes(diagnosticLogPath, bytes[keepFrom..]);
-    }
-
     private static ChordlConfiguration LoadChordlConfiguration(
         out string source)
     {
@@ -1512,16 +1084,4 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
         using var reader = new StreamReader(stream);
         return ChordlConfigLoader.LoadFromJson(reader.ReadToEnd());
     }
-
-    // Builds the 16x16 tray icon: a white "Z" over a left-to-right gradient from
-    // leftColor to rightColor (both 0xRRGGBB). Solid states pass the same color
-    // for both ends; mode states fade green into the status hue.
-    private static WindowIcon CreateTrayWindowIcon(uint leftColor, uint rightColor) =>
-        ZetlGlyphIcon.Create(size: 16, leftColor, rightColor, IsTrayGlyph);
-
-    // A 16px "Z": two horizontal bars joined by a diagonal.
-    private static bool IsTrayGlyph(int x, int y) =>
-        y is 3 or 12
-            ? x is >= 3 and <= 12
-            : x + y is >= 14 and <= 16 && y is > 3 and < 12;
 }

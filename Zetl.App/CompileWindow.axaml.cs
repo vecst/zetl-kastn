@@ -1,20 +1,21 @@
 using Avalonia.Controls;
 using Avalonia.Input;
-using Avalonia.Layout;
-using Avalonia.Media;
 
 namespace ZETL;
 
 // The Compose window (held Ctrl+V): gathers slips into one piece of text to
-// paste, copy, or save. Completion properties form its host-facing result.
+// paste, copy, or save. Capture one result before handing completion to the host.
 internal partial class CompileWindow : ZetlPopupWindow
 {
     private readonly ZetlStateStore store = null!;
-    private readonly List<BucketSelection> selections = [];
+    private ZetlComposeSelection? selection;
     private ZetlProject sourceProject = null!;
     private IReadOnlyList<ZetlBucket>? sourceScope;
     private bool refreshing;
     private bool completionDecided;
+    private string previewText = "";
+    private ZetlComposePreview limitedPreview = new("", 0);
+    private bool fullPreview;
 
     public CompileWindow()
     {
@@ -31,6 +32,7 @@ internal partial class CompileWindow : ZetlPopupWindow
         this.store = store;
         sourceProject = project;
         sourceScope = bucketScope;
+        Result = new(false, "", false, project, "", false, [], false);
 
         InitializeComponent();
         headingsCheck.IsChecked = headings;
@@ -39,17 +41,34 @@ internal partial class CompileWindow : ZetlPopupWindow
         (ctrlEnterPastes ? pasteButton : copyButton).Classes.Add("primary");
         compileModeBox.ItemsSource = new[] { "Formatted", "Plain", "TSV" };
 
-        PopulateProjectSelectors();
-        RebuildSelections();
-        RefreshDestinationBuckets();
-        ApplyBucketCompileDefaults();
+        UpdatePreviewInputs(() =>
+        {
+            PopulateProjectSelectors();
+            RebuildSelections();
+            RefreshDestinationBuckets();
+            ApplyBucketCompileDefaults();
+        });
 
         sourceProjectBox.SelectionChanged += (_, _) => OnSourceProjectChanged();
         destinationProjectBox.SelectionChanged += (_, _) =>
             RefreshDestinationBuckets(resetSelection: true);
-        sessionOnlyCheck.IsCheckedChanged += (_, _) => RebuildSelections();
+        sessionOnlyCheck.IsCheckedChanged += (_, _) => UpdatePreviewInputs(RebuildSelections);
         selectAllButton.Click += (_, _) => SetAllChecked(true);
         selectNoneButton.Click += (_, _) => SetAllChecked(false);
+        fullPreviewButton.Click += (_, _) =>
+        {
+            fullPreview = !fullPreview;
+            UpdatePreviewText();
+        };
+        selectionHost.KeyDown += (_, args) =>
+        {
+            if (args.Key == Key.Space && args.Source is not CheckBox
+                && selectionHost.SelectedItem is ZetlComposeSelection.Row row)
+            {
+                row.IsChecked = row.IsChecked == false;
+                args.Handled = true;
+            }
+        };
         compileModeBox.SelectionChanged += (_, _) =>
         {
             UpdateCompileModeControls();
@@ -71,43 +90,25 @@ internal partial class CompileWindow : ZetlPopupWindow
 
         UpdateCompileModeControls();
         UpdateFinishButton();
-        RefreshPreview();
     }
 
-    public bool Saved { get; private set; }
+    public ZetlCompileResult Result { get; private set; } = null!;
 
-    public string CompiledText { get; private set; } = "";
+    public bool Saved => Result?.Committed == true;
 
-    public string? CompiledHtml { get; private set; }
-
-    public bool PasteNow { get; private set; }
-
-    public bool SaveToBucket { get; private set; }
-
-    public ZetlProject SourceProject => sourceProject;
-
-    public ZetlProject DestinationProject =>
+    private ZetlProject DestinationProject =>
         destinationProjectBox.SelectedItem as ZetlProject ?? sourceProject;
 
-    public string DestinationBucketName =>
+    private string DestinationBucketName =>
         destinationBucketBox.Text?.Trim() ?? "";
 
-    public bool Flatten => flattenCheck.IsChecked == true;
+    private bool Flatten => flattenCheck.IsChecked == true;
 
     // Whether Formatted output carries the project and bucket headings; the
     // host remembers it for the next Compose.
     public bool Headings => headingsCheck.IsChecked == true;
 
-    public IReadOnlyList<string> SelectedNoteTexts => SelectedNotes
-        .Select(item => item.Slip.Text.Trim())
-        .Where(text => text.Length > 0)
-        .ToList();
-
-    private IReadOnlyList<SlipDisplayItem> SelectedNotes => selections
-        .SelectMany(group => group.Slips)
-        .Where(item => item.CheckBox.IsChecked == true)
-        .Select(item => item.Item)
-        .ToList();
+    private IReadOnlyList<SlipDisplayItem> SelectedNotes => selection?.SelectedNotes ?? [];
 
     private string SelectedCompileMode =>
         compileModeBox.SelectedItem as string ?? "Formatted";
@@ -141,11 +142,14 @@ internal partial class CompileWindow : ZetlPopupWindow
             return;
         }
 
-        sourceProject = selected;
-        sourceScope = null;
-        RebuildSelections();
-        ApplyBucketCompileDefaults();
-        UpdateFinishButton();
+        UpdatePreviewInputs(() =>
+        {
+            sourceProject = selected;
+            sourceScope = null;
+            RebuildSelections();
+            ApplyBucketCompileDefaults();
+            UpdateFinishButton();
+        });
     }
 
     private void RebuildSelections()
@@ -155,151 +159,87 @@ internal partial class CompileWindow : ZetlPopupWindow
             return;
         }
 
-        refreshing = true;
-        selections.Clear();
-        selectionHost.Children.Clear();
-
-        var scoped = sourceScope is not null;
-        var groups = store.GetSlipDisplayItems(
+        if (selection is not null) selection.Changed -= RefreshPreview;
+        selection = new ZetlComposeSelection(store.GetSlipDisplayItems(
                 sourceProject,
                 sourceScope,
-                sessionOnlyCheck.IsChecked == true)
-            .GroupBy(item => item.Bucket);
-
-        foreach (var group in groups)
-        {
-            var bucketCheckBox = new CheckBox
-            {
-                Content = $"{group.Key.Name.Trim()} ({group.Count()})",
-                FontWeight = FontWeight.SemiBold,
-                IsThreeState = true
-            };
-            var bucketSelection = new BucketSelection(group.Key, bucketCheckBox);
-            var notePanel = new StackPanel
-            {
-                Spacing = 4,
-                Margin = new Avalonia.Thickness(22, 2, 0, 0)
-            };
-            var defaultChecked = scoped || group.Key.Id == sourceProject.ActiveBucketId;
-
-            foreach (var item in group)
-            {
-                var noteCheckBox = new CheckBox
-                {
-                    Content = ZetlStateRules.PreviewText(item.Slip.Text),
-                    IsChecked = defaultChecked,
-                    HorizontalContentAlignment = HorizontalAlignment.Stretch
-                };
-                var noteSelection = new NoteSelection(item, noteCheckBox);
-                bucketSelection.Slips.Add(noteSelection);
-                noteCheckBox.IsCheckedChanged += (_, _) =>
-                    OnNoteChecked(bucketSelection);
-                notePanel.Children.Add(noteCheckBox);
-            }
-
-            bucketCheckBox.IsChecked = defaultChecked;
-            bucketCheckBox.IsCheckedChanged += (_, _) =>
-                OnBucketChecked(bucketSelection);
-
-            var groupPanel = new StackPanel();
-            groupPanel.Children.Add(bucketCheckBox);
-            groupPanel.Children.Add(notePanel);
-            selectionHost.Children.Add(groupPanel);
-            selections.Add(bucketSelection);
-        }
-
-        emptySelectionText.IsVisible = selections.Count == 0;
-        refreshing = false;
-        RefreshPreview();
-    }
-
-    private void OnBucketChecked(BucketSelection group)
-    {
-        if (refreshing)
-        {
-            return;
-        }
-
-        refreshing = true;
-        var isChecked = group.CheckBox.IsChecked == true;
-        foreach (var note in group.Slips)
-        {
-            note.CheckBox.IsChecked = isChecked;
-        }
-
-        refreshing = false;
-        RefreshPreview();
-    }
-
-    private void OnNoteChecked(BucketSelection group)
-    {
-        if (refreshing)
-        {
-            return;
-        }
-
-        refreshing = true;
-        var checkedCount = group.Slips.Count(note => note.CheckBox.IsChecked == true);
-        group.CheckBox.IsChecked = checkedCount switch
-        {
-            0 => false,
-            var count when count == group.Slips.Count => true,
-            _ => null
-        };
-        refreshing = false;
-        RefreshPreview();
+                sessionOnlyCheck.IsChecked == true),
+            bucket => sourceScope is not null || bucket.Id == sourceProject.ActiveBucketId);
+        selection.Changed += RefreshPreview;
+        selectionHost.ItemsSource = selection.Rows;
+        emptySelectionText.IsVisible = selection.Rows.Count == 0;
     }
 
     private void SetAllChecked(bool value)
     {
-        refreshing = true;
-        foreach (var group in selections)
-        {
-            group.CheckBox.IsChecked = value;
-            foreach (var note in group.Slips)
-            {
-                note.CheckBox.IsChecked = value;
-            }
-        }
+        selection?.SetAllChecked(value);
+    }
 
-        refreshing = false;
+    // Control events still update their UI state, but nested selection/default
+    // changes publish only the final preview. Always release the event guard.
+    private void UpdatePreviewInputs(Action update)
+    {
+        var wasRefreshing = refreshing;
+        refreshing = true;
+        try
+        {
+            update();
+        }
+        finally
+        {
+            refreshing = wasRefreshing;
+        }
         RefreshPreview();
     }
 
     private void RefreshPreview()
     {
-        if (store is null || sourceProject is null)
+        if (refreshing || store is null || sourceProject is null)
         {
             return;
         }
 
         validationText.IsVisible = false;
         var selected = SelectedNotes;
-        previewBox.Text = selected.Count == 0
+        previewText = selected.Count == 0
             ? ""
-            : BuildCompiledText(selected);
+            : BuildOutput(selected, includeHtml: false).Text;
+        fullPreview = false;
+        limitedPreview = ZetlComposePreview.Create(previewText);
+        UpdatePreviewText();
     }
 
-    private string BuildCompiledText(IReadOnlyList<SlipDisplayItem> selected)
+    private void UpdatePreviewText()
     {
-        return SelectedCompileMode switch
-        {
-            "Plain" => ZetlComposeOutput.Unformatted(selected),
-            "TSV" => ZetlComposeOutput.Tsv(selected, TsvRowLength),
-            _ when !Headings => ZetlComposeOutput.Unformatted(selected),
-            _ => ZetlComposeOutput.PlainText(sourceProject, selected)
-        };
+        var limited = limitedPreview;
+        previewBox.Text = fullPreview ? previewText : limited.Text;
+        previewStatusPanel.IsVisible = limited.IsLimited;
+        previewNotice.Text = fullPreview
+            ? "Full preview shown. Copy, paste, and save include all selected slips."
+            : $"Showing the first {limited.Text.Length:N0} of {limited.FullLength:N0} characters. Copy, paste, and save include all selected slips.";
+        fullPreviewButton.Content = fullPreview ? "Limit preview" : "Show full preview";
     }
 
-    // The rich form of the result: Formatted as styled HTML, and TSV as an HTML
-    // table so spreadsheets paste it into cells.
-    private string? BuildCompiledHtml(IReadOnlyList<SlipDisplayItem> selected) =>
-        SelectedCompileMode switch
+    // Rich output is built only at completion. TSV text and HTML share one
+    // table calculation instead of independently rebuilding its rows.
+    private (string Text, string? Html) BuildOutput(
+        IReadOnlyList<SlipDisplayItem> selected, bool includeHtml)
+    {
+        var mode = SelectedCompileMode;
+        if (mode == "TSV")
         {
-            "Formatted" => ZetlComposeOutput.Html(sourceProject, selected, Headings),
-            "TSV" => ZetlTsv.HtmlTable(ZetlComposeOutput.TsvLines(selected, TsvRowLength)),
-            _ => null
-        };
+            var lines = ZetlComposeOutput.TsvLines(selected, TsvRowLength);
+            return (string.Join(Environment.NewLine, lines),
+                includeHtml ? ZetlTsv.HtmlTable(lines) : null);
+        }
+
+        return (mode == "Plain" || !Headings
+                ? ZetlComposeOutput.Unformatted(selected)
+                : ZetlComposeOutput.PlainText(sourceProject, selected),
+            includeHtml && mode == "Formatted"
+                ? ZetlComposeOutput.Html(sourceProject, selected, Headings)
+                : null);
+    }
 
     private void UpdateCompileModeControls()
     {
@@ -365,17 +305,10 @@ internal partial class CompileWindow : ZetlPopupWindow
             return;
         }
 
-        PasteNow = pasteNow;
-        SaveToBucket = saveToBucket;
-        CompiledText = unformatted
-            ? ZetlComposeOutput.Unformatted(selected)
-            : BuildCompiledText(selected);
-        CompiledHtml = !saveToBucket && !unformatted
-            ? BuildCompiledHtml(selected)
-            : null;
-        completionDecided = true;
-        Saved = true;
-        Close();
+        var (text, html) = unformatted
+            ? (ZetlComposeOutput.Unformatted(selected), null)
+            : BuildOutput(selected, includeHtml: !saveToBucket);
+        Commit(selected, text, html, pasteNow, saveToBucket);
     }
 
     private void CompleteLastItem()
@@ -391,12 +324,18 @@ internal partial class CompileWindow : ZetlPopupWindow
             return;
         }
 
-        PasteNow = true;
-        SaveToBucket = false;
-        CompiledText = note.Slip.Text.Trim();
-        CompiledHtml = null;
+        Commit([note], note.Slip.Text.Trim(), null, pasteNow: true, saveToBucket: false);
+    }
+
+    private void Commit(
+        IReadOnlyList<SlipDisplayItem> selected,
+        string text, string? html, bool pasteNow, bool saveToBucket)
+    {
+        Result = new ZetlCompileResult(
+            true, text, saveToBucket, DestinationProject, DestinationBucketName,
+            Flatten, selected.Select(item => item.Slip.Text.Trim())
+                .Where(value => value.Length > 0).ToArray(), pasteNow, html);
         completionDecided = true;
-        Saved = true;
         Close();
     }
 
@@ -452,18 +391,4 @@ internal partial class CompileWindow : ZetlPopupWindow
         validationText.IsVisible = true;
     }
 
-    private sealed record NoteSelection(
-        SlipDisplayItem Item,
-        CheckBox CheckBox);
-
-    private sealed class BucketSelection(
-        ZetlBucket bucket,
-        CheckBox checkBox)
-    {
-        public ZetlBucket Bucket { get; } = bucket;
-
-        public CheckBox CheckBox { get; } = checkBox;
-
-        public List<NoteSelection> Slips { get; } = [];
-    }
 }

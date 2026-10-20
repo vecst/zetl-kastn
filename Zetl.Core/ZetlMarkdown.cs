@@ -60,6 +60,7 @@ internal static class ZetlMarkdown
         IReadOnlyList<ZetlInlineStyleRange>? inlineStyles)
     {
         text ??= "";
+        if (inlineStyles is null || inlineStyles.Count == 0) return text;
         var ranges = ZetlInlineStyles.Normalize(text, inlineStyles);
         if (ranges.Count == 0)
         {
@@ -731,28 +732,38 @@ internal static class ZetlMarkdown
     public static string BlocksToHtml(IReadOnlyList<ZetlBlock> blocks, Func<string, bool>? isResolved = null)
     {
         var builder = new StringBuilder();
+        AppendBlocksHtml(builder, blocks, isResolved);
+        return builder.ToString();
+    }
+
+    // Document renderers can keep the same buffer through slip wrappers and
+    // Markdown emission instead of materializing an inner string per slip.
+    public static void AppendBlocksHtml(StringBuilder builder, IReadOnlyList<ZetlBlock> blocks, Func<string, bool>? isResolved = null)
+    {
         foreach (var block in blocks)
         {
             switch (block)
             {
                 case ZetlParagraphBlock paragraph:
-                    builder.Append(string.Join("<br />", paragraph.Lines.Select(lines => InlinesToHtml(lines, isResolved))));
+                    AppendLinesHtml(builder, paragraph.Lines, isResolved);
                     break;
                 case ZetlHeadingBlock heading:
                     // Softened: a bold, slightly larger lead — never a real <h*> — so it
                     // stays out of the document outline and any future table of contents.
                     var headingSize = heading.Level <= 1 ? "1.15em" : heading.Level == 2 ? "1.05em" : "1em";
-                    builder.Append($"<p style=\"font-weight:700;font-size:{headingSize};margin:0.5em 0 0.2em\">")
-                        .Append(InlinesToHtml(heading.Inlines, isResolved))
-                        .Append("</p>");
+                    builder.Append("<p style=\"font-weight:700;font-size:").Append(headingSize).Append(";margin:0.5em 0 0.2em\">");
+                    AppendInlinesHtml(builder, heading.Inlines, isResolved);
+                    builder.Append("</p>");
                     break;
                 case ZetlQuoteBlock quote:
-                    builder.Append("<blockquote>")
-                        .Append(string.Join("<br />", quote.Lines.Select(lines => InlinesToHtml(lines, isResolved))))
-                        .Append("</blockquote>");
+                    builder.Append("<blockquote>");
+                    AppendLinesHtml(builder, quote.Lines, isResolved);
+                    builder.Append("</blockquote>");
                     break;
                 case ZetlCodeBlock code:
-                    builder.Append("<pre><code>").Append(ZetlHtml.Escape(code.Text)).Append("</code></pre>");
+                    builder.Append("<pre><code>");
+                    ZetlHtml.AppendEscaped(builder, code.Text);
+                    builder.Append("</code></pre>");
                     break;
                 case ZetlDividerBlock:
                     builder.Append("<hr />");
@@ -761,7 +772,9 @@ internal static class ZetlMarkdown
                     builder.Append(ordered.Start > 1 ? $"<ol start=\"{ordered.Start}\">" : "<ol>");
                     foreach (var item in ordered.Items)
                     {
-                        builder.Append("<li>").Append(InlinesToHtml(item.Inlines, isResolved)).Append("</li>");
+                        builder.Append("<li>");
+                        AppendInlinesHtml(builder, item.Inlines, isResolved);
+                        builder.Append("</li>");
                     }
                     builder.Append("</ol>");
                     break;
@@ -769,10 +782,9 @@ internal static class ZetlMarkdown
                     builder.Append("<ul style=\"list-style:none;padding-left:1.1em\">");
                     foreach (var item in task.Items)
                     {
-                        builder.Append("<li>")
-                            .Append(TaskCheckboxHtml(item.Checked))
-                            .Append(InlinesToHtml(item.Inlines, isResolved))
-                            .Append("</li>");
+                        builder.Append("<li>").Append(TaskCheckboxHtml(item.Checked));
+                        AppendInlinesHtml(builder, item.Inlines, isResolved);
+                        builder.Append("</li>");
                     }
                     builder.Append("</ul>");
                     break;
@@ -780,14 +792,14 @@ internal static class ZetlMarkdown
                     builder.Append("<ul>");
                     foreach (var item in bullet.Items)
                     {
-                        builder.Append("<li>").Append(InlinesToHtml(item.Inlines, isResolved)).Append("</li>");
+                        builder.Append("<li>");
+                        AppendInlinesHtml(builder, item.Inlines, isResolved);
+                        builder.Append("</li>");
                     }
                     builder.Append("</ul>");
                     break;
             }
         }
-
-        return builder.ToString();
     }
 
     public static string InlinesToHtml(IReadOnlyList<ZetlInline> inlines) => InlinesToHtml(inlines, null);
@@ -795,12 +807,27 @@ internal static class ZetlMarkdown
     public static string InlinesToHtml(IReadOnlyList<ZetlInline> inlines, Func<string, bool>? isResolved)
     {
         var builder = new StringBuilder();
+        AppendInlinesHtml(builder, inlines, isResolved);
+        return builder.ToString();
+    }
+
+    // All blocks and nested inlines append to their caller's buffer, rather than
+    // materializing a builder/string per line and joining those strings again.
+    private static void AppendLinesHtml(StringBuilder builder, IReadOnlyList<IReadOnlyList<ZetlInline>> lines, Func<string, bool>? isResolved)
+    {
+        for (var i = 0; i < lines.Count; i++)
+        {
+            if (i > 0) builder.Append("<br />");
+            AppendInlinesHtml(builder, lines[i], isResolved);
+        }
+    }
+
+    private static void AppendInlinesHtml(StringBuilder builder, IReadOnlyList<ZetlInline> inlines, Func<string, bool>? isResolved)
+    {
         foreach (var inline in inlines)
         {
             AppendHtml(builder, inline, isResolved);
         }
-
-        return builder.ToString();
     }
 
     public static string InlinesToHtml(string text, Func<string, bool>? isResolved = null) => InlinesToHtml(ParseInlines(text), isResolved);
@@ -810,15 +837,23 @@ internal static class ZetlMarkdown
             ? "<input type=\"checkbox\" checked /> "
             : "<input type=\"checkbox\" /> ";
 
+    // Convert before materializing Compose's final HTML string. Replacing the
+    // complete buffer preserves the previous whole-output replacement scope.
+    public static void MakeTaskCheckboxesPrintable(StringBuilder builder) => builder
+        .Replace(TaskCheckboxHtml(true), "☑ ")
+        .Replace(TaskCheckboxHtml(false), "☐ ");
+
     private static void AppendHtml(StringBuilder builder, ZetlInline inline, Func<string, bool>? isResolved)
     {
         switch (inline)
         {
             case ZetlTextRun run:
-                builder.Append(ZetlHtml.Escape(run.Text));
+                ZetlHtml.AppendEscaped(builder, run.Text);
                 break;
             case ZetlCodeRun code:
-                builder.Append("<code>").Append(ZetlHtml.Escape(code.Text)).Append("</code>");
+                builder.Append("<code>");
+                ZetlHtml.AppendEscaped(builder, code.Text);
+                builder.Append("</code>");
                 break;
             case ZetlEmphasis emphasis:
                 var tag = emphasis.Kind switch
@@ -838,7 +873,9 @@ internal static class ZetlMarkdown
             case ZetlLink link:
                 if (ZetlLinkSafety.TryNormalizeTarget(link.Url, out var safeTarget))
                 {
-                    builder.Append("<a href=\"").Append(ZetlHtml.EscapeAttribute(safeTarget)).Append("\">");
+                    builder.Append("<a href=\"");
+                    ZetlHtml.AppendEscaped(builder, safeTarget, attribute: true);
+                    builder.Append("\">");
                     foreach (var child in link.Children)
                     {
                         AppendHtml(builder, child, isResolved);
@@ -859,15 +896,17 @@ internal static class ZetlMarkdown
                 var resolved = isResolved?.Invoke(wiki.TargetId) ?? false;
                 if (resolved)
                 {
-                    builder.Append("<a href=\"#").Append(ZetlHtml.EscapeAttribute(wiki.TargetId)).Append("\">")
-                        .Append(ZetlHtml.Escape(wiki.CachedTitle))
-                        .Append("</a>");
+                    builder.Append("<a href=\"#");
+                    ZetlHtml.AppendEscaped(builder, wiki.TargetId, attribute: true);
+                    builder.Append("\">");
+                    ZetlHtml.AppendEscaped(builder, wiki.CachedTitle);
+                    builder.Append("</a>");
                 }
                 else
                 {
-                    builder.Append("<span class=\"kastn-unresolved-link\" style=\"color:#666;text-decoration:underline;cursor:help;\" title=\"Slip not found\">")
-                        .Append(ZetlHtml.Escape(wiki.CachedTitle))
-                        .Append("</span>");
+                    builder.Append("<span class=\"kastn-unresolved-link\" style=\"color:#666;text-decoration:underline;cursor:help;\" title=\"Slip not found\">");
+                    ZetlHtml.AppendEscaped(builder, wiki.CachedTitle);
+                    builder.Append("</span>");
                 }
                 break;
         }

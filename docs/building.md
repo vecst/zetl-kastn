@@ -123,6 +123,15 @@ presses, for chasing show/hide problems. Any popup preview also takes
 `--popup-position=` (`TopCenter`, `Center`, `TopRight`, `TopLeft`,
 `BottomRight`, `BottomLeft`, `Pointer`) and `--popup-opacity=` (60-100).
 
+Preview data lives under the system temp directory in
+`ZetlAvaloniaPreview/instance-<process-id>` and is removed on normal exit.
+Preview mode uses this disposable profile even when `--data-dir=` is supplied.
+Use `--theme=light` or `--theme=dark` and `--theme-id=` to inspect theme choices.
+`--preview=theme-board` opens a Board with an owned theme editor;
+`--preview=tutorial --tutorial-step=3` opens the tutorial on its Copy step.
+Note and Compose previews accept `--preview-result=<path>` to write their
+`Saved` and `ClosedByDeactivate` result flags as JSON when the window closes.
+
 ## Testing shortcuts with synthetic input
 
 Zetl ignores injected keyboard events, so automation can't trigger holds. With
@@ -147,6 +156,12 @@ dotnet run --project tools/PopupMemoryProbe -- 100 both --detailed --opacity=90
 It opens and closes real note windows without installing hooks, using the
 clipboard, or accessing your profile. Renderer comparisons and measurement
 limits are documented in [`zetl-popup-memory.md`](zetl-popup-memory.md).
+
+For large Board/Compose loads, use the isolated
+[`BoardComposeLoadProbe`](../tools/BoardComposeLoadProbe/README.md). It separates
+construction, real offscreen Skia layout/rendering, image work and Compose
+interactions. The [measurement report](board-compose-load-measurements.md)
+records the initial baseline and reproduction command.
 
 Zetl writes a diagnostics log to `%AppData%\Zetl\diagnostics.log`: shortcut,
 hold, and popup events, plus `Latency` summaries every ten minutes for the key

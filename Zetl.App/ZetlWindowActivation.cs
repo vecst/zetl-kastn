@@ -1,7 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
-using Avalonia.Threading;
 
 namespace ZETL;
 
@@ -13,6 +12,7 @@ internal static class ZetlWindowActivation
         object? activationTarget = null,
         Action<string>? log = null)
     {
+        ZetlWindowActivationSession.Cancel(window);
         if (!window.IsVisible)
         {
             if (owner is not null)
@@ -48,47 +48,22 @@ internal static class ZetlWindowActivation
     private static void ActivateX11Window(Window window, Action<string>? log)
     {
         var handle = window.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-        window.Topmost = true;
-        window.Activate();
-        if (handle == IntPtr.Zero || !ZetlX11Activation.RequestActivation(handle, log))
-        {
-            window.Topmost = false;
-            return;
-        }
-
-        var attempts = 0;
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
-        window.Closing += (_, _) =>
-        {
-            window.Topmost = false;
-            timer.Stop();
-        };
-        timer.Tick += (_, _) =>
-        {
-            attempts++;
-            if (!window.IsVisible)
+        ZetlWindowActivationSession.Start(window,
+            begin: () =>
             {
-                timer.Stop();
-                return;
-            }
-
-            var active = ZetlX11Activation.TryGetActiveWindow(out var current) && current == handle;
-            if (active || attempts >= 6)
+                window.Activate();
+                return handle != IntPtr.Zero && ZetlX11Activation.RequestActivation(handle, log);
+            },
+            retry: () => ZetlX11Activation.RequestActivation(handle, log),
+            isForeground: () => ZetlX11Activation.TryGetActiveWindow(out var current) && current == handle,
+            settled: (attempts, active) =>
             {
-                window.Topmost = false;
-                timer.Stop();
                 if (active)
                 {
                     EnsureKeyboardFocus(window, log);
                 }
-
                 log?.Invoke($"Activation settled: attempts={attempts}, active={active}.");
-                return;
-            }
-
-            ZetlX11Activation.RequestActivation(handle, log);
-        };
-        timer.Start();
+            });
     }
 
     // An X11 activation never raises Avalonia's Activated, so nothing restores
@@ -142,51 +117,34 @@ internal static class ZetlWindowActivation
         // Force Z-order so the popup is visible even while the foreground steal
         // is contested. Topmost is an Avalonia property (SetWindowPos with
         // SWP_NOACTIVATE), so it does not perturb activation state.
-        window.Topmost = true;
-        TryActivate(window, outgoing);
-
         // Windows can deny SetForegroundWindow to a background process on the
         // first try. Retry the activation through Avalonia (never raw Win32, so
         // its focus manager stays in sync and IsActive matches reality) until
         // the window actually holds the foreground.
-        var attempts = 0;
-        var timer = new DispatcherTimer
-        {
-            Interval = TimeSpan.FromMilliseconds(60)
-        };
         // Stop re-asserting the foreground the instant the popup starts closing.
         // Otherwise a late tick can re-grab the foreground for the closing popup
-        // right after its Closed handler restored the caller's window, leaving
+        // right after its Closing handler restored the caller's window, leaving
         // focus on whatever Windows picks under the popup.
-        window.Closing += (_, _) =>
-        {
-            window.Topmost = false;
-            timer.Stop();
-        };
-        timer.Tick += (_, _) =>
-        {
-            attempts++;
-            if (!window.IsVisible)
+        var foreground = IntPtr.Zero;
+        ZetlWindowActivationSession.Start(window,
+            begin: () =>
             {
-                timer.Stop();
-                return;
-            }
-
-            var foreground = Win32Interop.GetForegroundWindow();
-            if (foreground == handle || attempts >= 6)
+                TryActivate(window, outgoing);
+                return true;
+            },
+            retry: () => TryActivate(window, outgoing),
+            isForeground: () =>
             {
-                window.Topmost = false;
-                timer.Stop();
+                foreground = Win32Interop.GetForegroundWindow();
+                return foreground == handle;
+            },
+            settled: (attempts, _) =>
+            {
                 log?.Invoke(
                     $"Activation settled: attempts={attempts}, "
                     + $"foreground=0x{foreground.ToInt64():X}, "
                     + $"window=0x{handle.ToInt64():X}, isActive={window.IsActive}.");
-                return;
-            }
-
-            TryActivate(window, outgoing);
-        };
-        timer.Start();
+            });
     }
 
     private static void TryActivate(Window window, IntPtr outgoing)

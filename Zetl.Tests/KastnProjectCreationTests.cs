@@ -317,8 +317,52 @@ public sealed class KastnProjectCreationTests : IDisposable
         Assert.NotNull(result.Project);
         Assert.Equal(3, result.SeedFailures.Count);
         Assert.All(result.SeedFailures, issue => Assert.Equal("Fields", issue.BucketName));
+        Assert.Equal(new[] { "", "", "Card title" }, result.SeedFailures.Select(issue => issue.Title));
         Assert.Single(commands.Where(command => command.Kind == ZetlCommandKind.AddSlip));
         Assert.Single(ZetlProjectSnapshotMapper.ToSnapshot(Assert.Single(store.State.Projects)).Slips);
+    }
+
+    [Fact]
+    public async Task CreatedBucketCaseChangesStillResolveAndConfirmTrimmedCards()
+    {
+        var template = Template();
+        template.Buckets[0].Cards[0].Title = "  Card title  ";
+        template.Buckets[0].Cards[0].Text = "  third  ";
+        var result = await Run(template, execute: async command =>
+        {
+            var response = await Execute(command);
+            if (command.Kind != ZetlCommandKind.CreateProject) return response;
+            var project = response.Payload!.Value.Deserialize<ZetlProjectSnapshot>(ZetlProtocolJson.Options)!;
+            return response with { Payload = ZetlProtocolJson.ToElement(project with
+                { Buckets = project.Buckets.Select(bucket => bucket with { Name = bucket.Name.ToUpperInvariant() }).ToArray() }) };
+        });
+        Assert.Empty(result.SeedFailures);
+        Assert.False(result.Interrupted);
+        var slips = ZetlProjectSnapshotMapper.ToSnapshot(Assert.Single(store.State.Projects)).Slips;
+        Assert.Equal(4, slips.Count);
+        Assert.Equal("Card title", slips[2].Title);
+        Assert.Equal("third", slips[2].Text);
+    }
+
+    [Fact]
+    public async Task TransportFailureOnACardKeepsItsContextAndEarlierSeeds()
+    {
+        var result = await Run(view: "view", execute: command =>
+        {
+            if (command.Kind == ZetlCommandKind.AddSlip
+                && command.Payload!.Value.Deserialize<AddSlipCommand>(ZetlProtocolJson.Options)!.Title == "Card title")
+                throw new IOException("Disconnected on card");
+            return Execute(command);
+        });
+        var failure = Assert.Single(result.SeedFailures);
+        Assert.Equal("Fields", failure.BucketName);
+        Assert.Equal("Card title", failure.Title);
+        Assert.Contains("Disconnected on card", failure.Error);
+        Assert.True(result.Interrupted);
+        Assert.NotNull(result.Project);
+        Assert.Equal(new[] { "first", "second" },
+            ZetlProjectSnapshotMapper.ToSnapshot(Assert.Single(store.State.Projects)).Slips.Select(slip => slip.Text));
+        Assert.DoesNotContain(commands, command => command.Kind == ZetlCommandKind.SetProjectView);
     }
 
     [Theory]

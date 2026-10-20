@@ -127,36 +127,31 @@ internal sealed class KastnProjectCreationWorkflow(KastnSettings settings)
             if (!isCurrent()) return Result(interrupted: true);
 
             stage = Stage.Seed;
-            foreach (var bucket in template.Buckets)
+            foreach (var seed in ZetlTemplateSeedPlan.Create(template, created, StringComparer.OrdinalIgnoreCase))
             {
-                var cards = bucket.Seeds.Select(text => new ZetlTemplateSlipDocument { Text = text }).Concat(bucket.Cards);
-                var target = created.Buckets.FirstOrDefault(item => string.Equals(item.Name, bucket.Name, StringComparison.OrdinalIgnoreCase));
-                foreach (var card in cards)
+                if (!isCurrent()) return Result(interrupted: true);
+                bucketName = seed.BucketName;
+                cardTitle = seed.Title;
+                if (seed.Command is not { } add)
                 {
-                    if (!isCurrent()) return Result(interrupted: true);
-                    bucketName = bucket.Name;
-                    cardTitle = card.Title;
-                    if (target is null)
-                    {
-                        failures.Add(new(bucket.Name, card.Title, "The created bucket is missing."));
-                        continue;
-                    }
-                    command = ZetlCommandEnvelope.Create(Guid.NewGuid().ToString("N"), ZetlCommandKind.AddSlip,
-                        new AddSlipCommand { BucketId = target.Id, Title = card.Title, Text = card.Text, Source = "template" }, created.Id);
-                    response = await execute(command);
-                    var seedError = ResponseError(command, response);
-                    if (seedError is null)
-                    {
-                        var saved = response.Payload?.Deserialize<ZetlSlipSnapshot>(ZetlProtocolJson.Options);
-                        if (saved is null || string.IsNullOrEmpty(saved.Id) || saved.Revision < 1
-                            || saved.BucketId != target.Id || saved.Source != "template"
-                            || saved.Title != card.Title.Trim() || saved.Text != card.Text.Trim())
-                            seedError = "The template field was not confirmed. Refresh before retrying.";
-                    }
-                    if (seedError is not null)
-                        failures.Add(new(bucket.Name, card.Title, seedError));
-                    if (!isCurrent()) return Result(interrupted: true);
+                    failures.Add(new(bucketName, cardTitle, "The created bucket is missing."));
+                    continue;
                 }
+                command = ZetlCommandEnvelope.Create(Guid.NewGuid().ToString("N"), ZetlCommandKind.AddSlip,
+                    add, created.Id);
+                response = await execute(command);
+                var seedError = ResponseError(command, response);
+                if (seedError is null)
+                {
+                    var saved = response.Payload?.Deserialize<ZetlSlipSnapshot>(ZetlProtocolJson.Options);
+                    if (saved is null || string.IsNullOrEmpty(saved.Id) || saved.Revision < 1
+                        || saved.BucketId != add.BucketId || saved.Source != "template"
+                        || saved.Title != cardTitle.Trim() || saved.Text != add.Text.Trim())
+                        seedError = "The template field was not confirmed. Refresh before retrying.";
+                }
+                if (seedError is not null)
+                    failures.Add(new(bucketName, cardTitle, seedError));
+                if (!isCurrent()) return Result(interrupted: true);
             }
 
             if (!string.IsNullOrEmpty(defaultViewId))

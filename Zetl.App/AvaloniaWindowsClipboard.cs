@@ -1,11 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Collections.Concurrent;
-using System.Buffers.Binary;
-using System.Globalization;
 using System.Text;
-using Avalonia.Media.Imaging;
-using SkiaSharp;
 using Chordl;
 
 namespace ZETL;
@@ -222,12 +218,12 @@ internal sealed class AvaloniaWindowsClipboard : IClipboard, IDisposable
             items = replayFormats is { Count: > 0 }
                 ? replayFormats.ToList()
                 : image is not null
-                    ? [new(Png, image.PngBytes), new(Dib, CreateDib(image.PngBytes))]
+                    ? [new(Png, image.PngBytes), new(Dib, ZetlClipboardBitmap.CreateDib(image.PngBytes))]
                     : string.IsNullOrWhiteSpace(html)
                         ? [new(UnicodeText, Encoding.Unicode.GetBytes(text + '\0'))]
                         : [
                             new(UnicodeText, Encoding.Unicode.GetBytes(text + '\0')),
-                            new(Html, BuildHtmlClipboardBytes(html))
+                            new(Html, ZetlClipboardHtml.EncodeFragment(html))
                         ];
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidDataException)
@@ -352,7 +348,7 @@ internal sealed class AvaloniaWindowsClipboard : IClipboard, IDisposable
     {
         var bytes = ReadClipboardBytes(Html);
         return bytes is { Length: <= MaxStoredRichHtmlBytes }
-            && TryExtractHtmlFragment(bytes, out var fragment)
+            && ZetlClipboardHtml.TryExtractFragment(bytes, out var fragment)
                 ? fragment
                 : null;
     }
@@ -429,88 +425,6 @@ internal sealed class AvaloniaWindowsClipboard : IClipboard, IDisposable
         return hasNativeEmbed && hasUnicodeText ? formats : null;
     }
 
-    internal static bool TryExtractHtmlFragment(
-        byte[] clipboardBytes,
-        out string? fragment)
-    {
-        fragment = null;
-        if (clipboardBytes.Length == 0)
-        {
-            return false;
-        }
-
-        // CF_HTML offsets are byte offsets into the UTF-8 payload, not string
-        // indexes. Read only the ASCII header to locate them, then decode the
-        // exact fragment slice so non-ASCII formatting content stays intact.
-        var headerLength = Math.Min(clipboardBytes.Length, 4096);
-        var header = Encoding.ASCII.GetString(clipboardBytes, 0, headerLength);
-        if (TryReadHtmlOffset(header, "StartFragment:", out var start)
-            && TryReadHtmlOffset(header, "EndFragment:", out var end)
-            && start >= 0
-            && end >= start
-            && end <= clipboardBytes.Length)
-        {
-            fragment = Encoding.UTF8.GetString(clipboardBytes, start, end - start);
-            return true;
-        }
-
-        // A few producers emit missing or unusable offsets but include the
-        // standard fragment markers. Keep this fallback byte-safe by finding
-        // the ASCII marker bytes before decoding the UTF-8 slice.
-        ReadOnlySpan<byte> bytes = clipboardBytes;
-        ReadOnlySpan<byte> startMarker = "<!--StartFragment-->"u8;
-        ReadOnlySpan<byte> endMarker = "<!--EndFragment-->"u8;
-        var markerStart = bytes.IndexOf(startMarker);
-        if (markerStart < 0)
-        {
-            return false;
-        }
-
-        markerStart += startMarker.Length;
-        var markerEnd = bytes[markerStart..].IndexOf(endMarker);
-        if (markerEnd < 0)
-        {
-            return false;
-        }
-
-        fragment = Encoding.UTF8.GetString(bytes.Slice(markerStart, markerEnd));
-        return true;
-    }
-
-    private static bool TryReadHtmlOffset(
-        string header,
-        string label,
-        out int offset)
-    {
-        offset = 0;
-        var labelIndex = header.IndexOf(label, StringComparison.OrdinalIgnoreCase);
-        if (labelIndex < 0)
-        {
-            return false;
-        }
-
-        var index = labelIndex + label.Length;
-        while (index < header.Length && char.IsWhiteSpace(header[index]))
-        {
-            index++;
-        }
-
-        var digitStart = index;
-        while (index < header.Length && char.IsAsciiDigit(header[index]))
-        {
-            var digit = header[index] - '0';
-            if (offset > (int.MaxValue - digit) / 10)
-            {
-                return false;
-            }
-
-            offset = offset * 10 + digit;
-            index++;
-        }
-
-        return index > digitStart;
-    }
-
     public ZetlClipboardImage? TryGetImage()
     {
         if (!TryOpen())
@@ -563,49 +477,6 @@ internal sealed class AvaloniaWindowsClipboard : IClipboard, IDisposable
         {
             GlobalUnlock(handle);
         }
-    }
-
-    internal static byte[]? AddBitmapFileHeader(byte[] dib)
-    {
-        if (dib.Length < 40)
-        {
-            return null;
-        }
-
-        var headerSize = BinaryPrimitives.ReadInt32LittleEndian(dib.AsSpan(0, 4));
-        var bitsPerPixel = BinaryPrimitives.ReadUInt16LittleEndian(dib.AsSpan(14, 2));
-        var compression = BinaryPrimitives.ReadInt32LittleEndian(dib.AsSpan(16, 4));
-        var colorsUsed = BinaryPrimitives.ReadUInt32LittleEndian(dib.AsSpan(32, 4));
-        if (headerSize < 40 || headerSize > dib.Length)
-        {
-            return null;
-        }
-
-        var paletteEntries = colorsUsed != 0
-            ? colorsUsed
-            : bitsPerPixel <= 8 ? 1u << bitsPerPixel : 0u;
-        var masks = compression == 3 && headerSize == 40 ? 12 : 0;
-        int pixelOffset;
-        try
-        {
-            pixelOffset = checked(14 + headerSize + masks + (int)paletteEntries * 4);
-        }
-        catch (OverflowException)
-        {
-            return null;
-        }
-        if (pixelOffset > dib.Length + 14)
-        {
-            return null;
-        }
-
-        var bitmap = new byte[dib.Length + 14];
-        bitmap[0] = (byte)'B';
-        bitmap[1] = (byte)'M';
-        BinaryPrimitives.WriteInt32LittleEndian(bitmap.AsSpan(2, 4), bitmap.Length);
-        BinaryPrimitives.WriteInt32LittleEndian(bitmap.AsSpan(10, 4), pixelOffset);
-        dib.CopyTo(bitmap, 14);
-        return bitmap;
     }
 
     public ZetlClipboardBackup CaptureBackup()
@@ -869,7 +740,7 @@ internal sealed class AvaloniaWindowsClipboard : IClipboard, IDisposable
                 continue;
             }
 
-            var bitmapBytes = AddBitmapFileHeader(dibBytes);
+            var bitmapBytes = ZetlClipboardBitmap.AddFileHeader(dibBytes);
             if (bitmapBytes is not null && ZetlClipboardImages.TryNormalizeImage(bitmapBytes, out var image))
             {
                 return image;
@@ -1145,7 +1016,7 @@ internal sealed class AvaloniaWindowsClipboard : IClipboard, IDisposable
                 new ZetlClipboardFormatData(
                     UnicodeText,
                     Encoding.Unicode.GetBytes(plainText + '\0')),
-                new ZetlClipboardFormatData(Html, BuildHtmlClipboardBytes(html))
+                new ZetlClipboardFormatData(Html, ZetlClipboardHtml.EncodeFragment(html))
             ],
             "Rich clipboard write");
     }
@@ -1160,7 +1031,7 @@ internal sealed class AvaloniaWindowsClipboard : IClipboard, IDisposable
         byte[] dib;
         try
         {
-            dib = CreateDib(image.PngBytes);
+            dib = ZetlClipboardBitmap.CreateDib(image.PngBytes);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidDataException)
         {
@@ -1176,40 +1047,6 @@ internal sealed class AvaloniaWindowsClipboard : IClipboard, IDisposable
                 new ZetlClipboardFormatData(Dib, dib)
             ],
             "Clipboard image write");
-    }
-
-    private static byte[] BuildHtmlClipboardBytes(string fragment)
-    {
-        const string startMarker = "<!--StartFragment-->";
-        const string endMarker = "<!--EndFragment-->";
-        const string prefix = "<html><body>";
-        const string suffix = "</body></html>";
-        var html = prefix + startMarker + fragment + endMarker + suffix;
-        var headerTemplate =
-            "Version:0.9\r\n"
-            + "StartHTML:{0:D10}\r\n"
-            + "EndHTML:{1:D10}\r\n"
-            + "StartFragment:{2:D10}\r\n"
-            + "EndFragment:{3:D10}\r\n";
-        var placeholder = string.Format(
-            CultureInfo.InvariantCulture,
-            headerTemplate,
-            0,
-            0,
-            0,
-            0);
-        var startHtml = Encoding.UTF8.GetByteCount(placeholder);
-        var startFragment = startHtml + Encoding.UTF8.GetByteCount(prefix + startMarker);
-        var endFragment = startFragment + Encoding.UTF8.GetByteCount(fragment);
-        var endHtml = startHtml + Encoding.UTF8.GetByteCount(html);
-        var header = string.Format(
-            CultureInfo.InvariantCulture,
-            headerTemplate,
-            startHtml,
-            endHtml,
-            startFragment,
-            endFragment);
-        return Encoding.UTF8.GetBytes(header + html);
     }
 
     private static IntPtr AllocateGlobal(byte[] bytes)
@@ -1237,42 +1074,6 @@ internal sealed class AvaloniaWindowsClipboard : IClipboard, IDisposable
         }
 
         return handle;
-    }
-
-    internal static byte[] CreateDib(byte[] pngBytes)
-    {
-        using var source = SKBitmap.Decode(pngBytes)
-            ?? throw new InvalidDataException("The PNG image could not be decoded.");
-        var info = new SKImageInfo(
-            source.Width,
-            source.Height,
-            SKColorType.Bgra8888,
-            SKAlphaType.Premul);
-        using var bitmap = new SKBitmap(info);
-        if (!source.CopyTo(bitmap, SKColorType.Bgra8888))
-        {
-            throw new InvalidDataException("The PNG image could not be converted for the Windows clipboard.");
-        }
-
-        var rowBytes = checked(source.Width * 4);
-        var pixelBytes = checked(rowBytes * source.Height);
-        var dib = new byte[40 + pixelBytes];
-        BinaryPrimitives.WriteInt32LittleEndian(dib.AsSpan(0, 4), 40);
-        BinaryPrimitives.WriteInt32LittleEndian(dib.AsSpan(4, 4), source.Width);
-        BinaryPrimitives.WriteInt32LittleEndian(dib.AsSpan(8, 4), -source.Height);
-        BinaryPrimitives.WriteInt16LittleEndian(dib.AsSpan(12, 2), 1);
-        BinaryPrimitives.WriteInt16LittleEndian(dib.AsSpan(14, 2), 32);
-        BinaryPrimitives.WriteInt32LittleEndian(dib.AsSpan(20, 4), pixelBytes);
-        for (var row = 0; row < source.Height; row++)
-        {
-            Marshal.Copy(
-                bitmap.GetPixels() + row * bitmap.RowBytes,
-                dib,
-                40 + row * rowBytes,
-                rowBytes);
-        }
-
-        return dib;
     }
 
     public uint GetChangeToken()

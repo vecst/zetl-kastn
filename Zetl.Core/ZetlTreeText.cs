@@ -1,3 +1,4 @@
+using System.Text;
 using ZETL.Contracts;
 
 namespace ZETL;
@@ -15,12 +16,50 @@ internal static class ZetlTreeText
 
     public static string IndentedText(string text, int depth)
     {
-        var prefix = new string('\t', Math.Max(0, depth));
-        return string.Join(
-            Environment.NewLine,
-            text.ReplaceLineEndings("\n")
-                .Split('\n')
-                .Select(line => $"{prefix}{line.TrimEnd()}"));
+        var output = new StringBuilder(text.Length);
+        AppendIndentedText(output, text, depth);
+        return output.ToString();
+    }
+
+    // Compose and document views share document assembly. Append note lines to
+    // one buffer instead of allocating split arrays and an indented string per note.
+    public static string Formatted(string title,
+        IEnumerable<(string Heading, int Depth, IEnumerable<string> Texts)> groups)
+    {
+        var output = new StringBuilder().AppendLine(title.Trim()).AppendLine();
+        foreach (var (heading, depth, texts) in groups)
+        {
+            output.AppendLine(IndentedLine(heading, depth));
+            foreach (var text in texts)
+            {
+                AppendIndentedText(output, text, depth + 1);
+                output.AppendLine();
+            }
+            output.AppendLine();
+        }
+        // Trim before materializing the final string. Chunk spans avoid a second
+        // document-sized string or repeatedly walking StringBuilder's chunk chain.
+        var length = 0;
+        var offset = 0;
+        foreach (var chunk in output.GetChunks())
+        {
+            var trimmed = chunk.Span.TrimEnd();
+            if (!trimmed.IsEmpty) length = offset + trimmed.Length;
+            offset += chunk.Length;
+        }
+        output.Length = length;
+        return output.ToString();
+    }
+
+    private static void AppendIndentedText(StringBuilder output, string text, int depth)
+    {
+        var first = true;
+        foreach (var line in text.ReplaceLineEndings("\n").AsSpan().EnumerateLines())
+        {
+            if (!first) output.AppendLine();
+            output.Append('\t', Math.Max(0, depth)).Append(line.TrimEnd());
+            first = false;
+        }
     }
 
     public static int BucketDepth(

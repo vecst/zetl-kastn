@@ -5,21 +5,10 @@ namespace ZETL;
 // and TSV rows. Pure: slips in, text out.
 internal static class ZetlComposeOutput
 {
-    public static string PlainText(ZetlProject project, IEnumerable<SlipDisplayItem> selectedNotes)
-    {
-        var parts = new List<string> { project.Name.Trim(), "" };
-        foreach (var group in selectedNotes.GroupBy(item => item.Bucket))
-        {
-            var depth = ZetlTreeText.BucketDepth(group.Key, project.Buckets);
-            parts.Add(ZetlTreeText.IndentedLine(group.Key.Name.Trim(), depth));
-            parts.AddRange(group
-                .Where(item => !item.Slip.IsImage)
-                .Select(item => ZetlTreeText.IndentedText(item.Slip.Text, depth + 1)));
-            parts.Add("");
-        }
-
-        return string.Join(Environment.NewLine, parts).TrimEnd();
-    }
+    public static string PlainText(ZetlProject project, IEnumerable<SlipDisplayItem> selectedNotes) =>
+        ZetlTreeText.Formatted(project.Name, selectedNotes.GroupBy(item => item.Bucket)
+            .Select(group => (group.Key.Name, ZetlTreeText.BucketDepth(group.Key, project.Buckets),
+                group.Where(item => !item.Slip.IsImage).Select(item => item.Slip.Text))));
 
     // headings=false leaves out the project title and bucket headings, for
     // pasting slips into something that already has its own.
@@ -32,8 +21,18 @@ internal static class ZetlComposeOutput
             .Where(item => !item.Slip.IsImage)
             .Select(item => ZetlProjectSnapshotMapper.ToSnapshot(item.Bucket, item.Slip))
             .ToList();
-        var html = ZetlViewRenderer.RenderHtmlBody(
-            ZetlProjectSnapshotMapper.ToSnapshot(project),
+        var context = ZetlProjectSnapshotMapper.ToMetadataSnapshot(project) with
+        {
+            Buckets = project.Buckets.Select(ZetlProjectSnapshotMapper.ToSnapshot).ToList(),
+            Slips = selected
+        };
+        // Only wiki links need unselected slips, and only their identities. Build
+        // the whole-project id set once, on demand, without copying their content.
+        HashSet<string>? slipIds = null;
+        bool IsResolved(string id) => (slipIds ??= project.Buckets.SelectMany(bucket => bucket.Slips)
+            .Select(slip => slip.Id).ToHashSet(StringComparer.Ordinal)).Contains(id);
+        return ZetlViewRenderer.RenderHtmlBody(
+            context,
             selected,
             new ZetlViewDocument
             {
@@ -42,16 +41,10 @@ internal static class ZetlComposeOutput
                 Kind = ZetlViewKinds.Html,
                 ShowTitle = headings
             },
-            headings: headings);
-        return PrintableTaskBoxes(html);
+            headings: headings,
+            isResolvedSlip: IsResolved,
+            printableTaskBoxes: true);
     }
-
-    // Clipboard targets such as word processors drop form inputs, so a quick
-    // worksheet prints its task boxes as characters instead.
-    private static string PrintableTaskBoxes(string html) =>
-        html
-            .Replace(ZetlMarkdown.TaskCheckboxHtml(isChecked: true), "☑ ", StringComparison.Ordinal)
-            .Replace(ZetlMarkdown.TaskCheckboxHtml(isChecked: false), "☐ ", StringComparison.Ordinal);
 
     public static string Unformatted(IEnumerable<SlipDisplayItem> selectedNotes)
     {

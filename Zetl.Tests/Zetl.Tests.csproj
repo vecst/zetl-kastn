@@ -16,12 +16,19 @@
     <PackageReference Include="Avalonia.Headless.XUnit" Version="11.3.17" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="..\tools\BoardComposeLoadProbe\ComposeFormatterBaseline.cs" Link="ComposeFormatterBaseline.cs" />
+    <Compile Include="..\tools\BoardComposeLoadProbe\MarkdownHtmlBaseline.cs" Link="MarkdownHtmlBaseline.cs" />
+    <Compile Include="..\tools\BoardComposeLoadProbe\MarkdownAllocationStages.cs" Link="MarkdownAllocationStages.cs" />
+    <Compile Include="..\tools\BoardComposeLoadProbe\HtmlAssemblyBaseline.cs" Link="HtmlAssemblyBaseline.cs" />
+    <Compile Include="..\tools\BoardComposeLoadProbe\HtmlPreparationStages.cs" Link="HtmlPreparationStages.cs" />
     <None Include="..\hotkeys.json"
           Link="hotkeys.json"
           CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Kastn.App\Kastn.App.csproj" />
+    <!-- Keep Zetl's App type out of the existing Kastn tests' name lookup. -->
+    <ProjectReference Include="..\Zetl.App\Zetl.App.csproj" Aliases="ZetlApp" />
     <ProjectReference Include="..\Chordl\Chordl.csproj" />
     <ProjectReference Include="..\Zetl.Contracts\Zetl.Contracts.csproj" />
     <ProjectReference Include="..\Zetl.Core\Zetl.Core.csproj" />

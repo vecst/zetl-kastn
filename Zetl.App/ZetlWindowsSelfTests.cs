@@ -127,7 +127,7 @@ internal static class ZetlWindowsSelfTests
             dib[40] = 0x33;
             dib[41] = 0x66;
             dib[42] = 0x99;
-            var bmp = AvaloniaWindowsClipboard.AddBitmapFileHeader(dib);
+            var bmp = ZetlClipboardBitmap.AddFileHeader(dib);
             failures += Check(
                 "clipboard DIB conversion produces a valid BMP envelope",
                 bmp is { Length: 58 }
@@ -180,7 +180,7 @@ internal static class ZetlWindowsSelfTests
 
             var png = Convert.FromBase64String(
                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
-            var outputDib = AvaloniaWindowsClipboard.CreateDib(png);
+            var outputDib = ZetlClipboardBitmap.CreateDib(png);
             failures += Check(
                 "clipboard PNG output produces a 32-bit DIB",
                 outputDib.Length == 44

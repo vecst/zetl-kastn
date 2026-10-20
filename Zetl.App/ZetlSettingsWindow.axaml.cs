@@ -14,15 +14,11 @@ namespace ZETL;
 internal partial class ZetlSettingsWindow : Window
 {
     private readonly ZetlThemeManager? themeManager;
-    private readonly ZetlThemeStore? themeStore;
-    private readonly ZetlAppSettingsStore? settingsStore;
+    private readonly ZetlThemeEditorSession? themeSession;
     private List<TextBox> colorBoxes = [];
     private List<Border> colorSwatches = [];
-    private ZetlThemeDocument? workingTheme;
-    private ZetlThemeDocument? baselineTheme;
-    private string baselineVariant = "System";
+    private ZetlThemeDocument? workingTheme => themeSession?.WorkingTheme;
     private bool refreshing;
-    private bool dirty;
 
     public ZetlSettingsWindow()
         : this(new ZetlAppSettings())
@@ -169,13 +165,10 @@ internal partial class ZetlSettingsWindow : Window
 
         // Theme Editor Wiring
         this.themeManager = themeManager;
-        this.themeStore = themeStore;
-        this.settingsStore = settingsStore;
 
         if (themeManager is not null && themeStore is not null && settingsStore is not null)
         {
-            baselineTheme = ZetlThemeDefaults.Clone(themeManager.CurrentTheme);
-            baselineVariant = themeManager.CurrentVariant;
+            themeSession = new ZetlThemeEditorSession(themeManager, themeStore, settingsStore);
             variantBox.ItemsSource = new[] { "System", "Light", "Dark" };
             colorBoxes =
             [
@@ -207,7 +200,7 @@ internal partial class ZetlSettingsWindow : Window
             {
                 if (!refreshing)
                 {
-                    dirty = true;
+                    themeSession.ChangeVariant(SelectedVariant);
                     RefreshPaletteFields();
                     ApplyLivePreview();
                 }
@@ -253,38 +246,78 @@ internal partial class ZetlSettingsWindow : Window
             settingsTabList.SelectedIndex = 0;
         }
 
-        // Restore baseline theme on close if modified but not saved
-        Closed += (_, _) =>
+        Closed += (_, _) => themeSession?.RestoreBaseline();
+    }
+
+    // Copy only the fields edited here into the current settings object.
+    // Theme commits, tutorial state and other workflow preferences stay intact.
+    public void ApplyTo(ZetlAppSettings settings)
+    {
+        settings.ToastDisplayMs = (int)(toastMsBox.Value ?? 950);
+        settings.AutoCaptureOnCopy = autoCaptureBox.IsChecked == true;
+        settings.PassThrough = passThroughBox.IsChecked == true;
+        settings.QuickNoteToClipboard = quickNoteClipboardBox.IsChecked == true;
+        settings.ReplayResumeClipboard = replayResumeClipboardBox.IsChecked == true;
+        settings.CaptureOriginDetail = captureOriginBox.SelectedIndex switch
         {
-            if (dirty && themeManager is not null && baselineTheme is not null)
-            {
-                themeManager.Apply(baselineTheme, baselineVariant);
-            }
+            0 => ZetlCaptureOriginDetail.Off,
+            1 => ZetlCaptureOriginDetail.ApplicationOnly,
+            _ => ZetlCaptureOriginDetail.ApplicationAndWindowTitle
         };
+        settings.DefaultProjectBuckets = ZetlBucketDefaults.ResolveProjectBuckets(
+            ZetlDialogText.SplitLines(defaultBucketsBox.Text)).ToList();
+        settings.DefaultCompileMode = compileModeBox.SelectedItem as string ?? "Formatted";
+        settings.ComposeCtrlEnterPastes = composeCtrlEnterPastesBox.IsChecked == true;
+        settings.DefaultTsvRowLength = (int)(tsvRowLengthBox.Value ?? 5);
+        settings.DayStartHour = (int)(dayStartHourBox.Value ?? 0);
+        settings.JournalAutoReturnHours = (int)(autoReturnHoursBox.Value ?? 0);
+        settings.IdleCopyCapture = idleCopyCaptureBox.SelectedIndex == 1
+            ? ZetlIdleCopyCapture.Journal
+            : ZetlIdleCopyCapture.Off;
+        settings.HoldActionRules = ZetlGestureRules.Overrides(holdActionRows.Select(row => row.Rule with
+        {
+            ActionId = row.Choices[Math.Max(row.Box.SelectedIndex, 0)].Id
+        }));
+        settings.PopupPosition = ZetlScreenAnchor.Choices[Math.Max(popupPositionBox.SelectedIndex, 0)].Id;
+        settings.PopupOpacityPercent = ZetlPopupOpacity.Clamp((int)(popupOpacityBox.Value ?? ZetlPopupOpacity.Maximum));
+        settings.HoldIndicatorStyle = ZetlHoldIndicatorStyle.Choices[Math.Max(holdIndicatorStyleBox.SelectedIndex, 0)].Id;
+        settings.HoldIndicatorPosition = ZetlHoldIndicatorPosition.Choices[Math.Max(holdIndicatorPositionBox.SelectedIndex, 0)].Id;
+        settings.JournalInterval = journalIntervalBox.SelectedItem as string ?? "Weekly";
+        settings.KastnAutosave = kastnAutosaveBox.IsChecked == true;
+        settings.KastnStartup = kastnStartupBox.SelectedIndex == 1
+            ? ZetlKastnStartup.LastProject
+            : ZetlKastnStartup.Landing;
+        settings.KastnDefaultViewId = (kastnDefaultViewBox.SelectedItem as ViewChoice)?.Id ?? "";
+        settings.KastnMainLaneLabel = ZetlLaneLabels.Trim(kastnMainLaneLabelBox.Text);
+        settings.KastnAlternateLaneLabel = ZetlLaneLabels.Trim(kastnAlternateLaneLabelBox.Text);
+        settings.KastnMinimizeAfterTemplate = kastnMinimizeAfterTemplateBox.IsChecked == true;
+        settings.KastnTemporaryTemplateLaneDefault = kastnTemporaryTemplateLaneBox.SelectedIndex switch
+        {
+            1 => ZetlStateRules.NormalLane,
+            2 => ZetlStateRules.ShiftLane,
+            _ => ZetlKastnTemplateLaneDefault.Ask
+        };
+        settings.KastnCloseToTray = kastnCloseToTrayBox.IsChecked == true;
+        settings.KastnPreferSlipKindOverBucketKind = kastnPreferSlipKindOverBucketKindBox.IsChecked == true;
+        settings.LogRetentionDays = (int)(logRetentionDaysBox.Value ?? 14);
+        settings.LogMaxNotesPerDay = (int)(logMaxNotesBox.Value ?? 2000);
+        settings.LogFlushIntervalMs = (int)(logFlushMsBox.Value ?? 5000);
+        settings.MaxUndoActions = (int)(maxUndoBox.Value ?? 100);
+        settings.UntitledSlipTitle = string.IsNullOrWhiteSpace(untitledSlipTitleBox.Text) ? "Untitled" : untitledSlipTitleBox.Text;
+        settings.MaxSlipLabelLength = (int)(maxSlipLabelLengthBox.Value ?? 24);
+        settings.PdfPageFormat = pdfPageFormatBox.SelectedIndex == 1 ? "A4" : "Letter";
+        settings.PdfFontSize = (int)(pdfFontSizeBox.Value ?? 11);
+        settings.HoldDelayMs = (int)(holdDelayMsBox.Value ?? 353);
+        settings.RepeatSuppressionDelayMs = (int)(repeatSuppressionDelayMsBox.Value ?? 33);
+        settings.ClipboardPollIntervalMs = (int)(clipPollMsBox.Value ?? 20);
+        settings.ClipboardObservationTimeoutMs = (int)(clipObsTimeoutMsBox.Value ?? 500);
+        settings.AutoCaptureClipboardTimeoutMs = (int)(autoCaptureTimeoutMsBox.Value ?? 75);
+        settings.PopClipboardDelayMs = (int)(popClipDelayMsBox.Value ?? 75);
+        settings.ReplayClipboardRestoreDelayMs = (int)(replayRestoreDelayMsBox.Value ?? 150);
+        settings.DownloadTimeoutSeconds = (int)(downloadTimeoutBox.Value ?? 10);
     }
 
     public bool Saved { get; private set; }
-
-    // Zetl General getters
-    public int ToastDisplayMs => (int)(toastMsBox.Value ?? 950);
-    public bool AutoCaptureOnCopy => autoCaptureBox.IsChecked == true;
-    public bool PassThrough => passThroughBox.IsChecked == true;
-    public bool QuickNoteToClipboard => quickNoteClipboardBox.IsChecked == true;
-    public bool ReplayResumeClipboard => replayResumeClipboardBox.IsChecked == true;
-    public string CaptureOriginDetail => captureOriginBox.SelectedIndex switch
-    {
-        0 => ZetlCaptureOriginDetail.Off,
-        1 => ZetlCaptureOriginDetail.ApplicationOnly,
-        _ => ZetlCaptureOriginDetail.ApplicationAndWindowTitle
-    };
-    public List<string> DefaultProjectBuckets => (defaultBucketsBox.Text ?? "")
-        .Split(["\r\n", "\n", "\r"], StringSplitOptions.None)
-        .Select(line => line.Trim())
-        .Where(line => line.Length > 0)
-        .ToList();
-    public string DefaultCompileMode => compileModeBox.SelectedItem as string ?? "Formatted";
-
-    public bool ComposeCtrlEnterPastes => composeCtrlEnterPastesBox.IsChecked == true;
 
     public bool StartAtLogin => startAtLoginBox.IsChecked == true;
 
@@ -298,28 +331,6 @@ internal partial class ZetlSettingsWindow : Window
             ? null
             : "Only an installed or published Zetl can start at login.");
     }
-    public int DefaultTsvRowLength => (int)(tsvRowLengthBox.Value ?? 5);
-    public int DayStartHour => (int)(dayStartHourBox.Value ?? 0);
-    public int JournalAutoReturnHours => (int)(autoReturnHoursBox.Value ?? 0);
-    public string PopupPosition =>
-        ZetlScreenAnchor.Choices[Math.Max(popupPositionBox.SelectedIndex, 0)].Id;
-
-    public string HoldIndicatorStyle =>
-        ZetlHoldIndicatorStyle.Choices[Math.Max(holdIndicatorStyleBox.SelectedIndex, 0)].Id;
-
-    public string HoldIndicatorPosition =>
-        ZetlHoldIndicatorPosition.Choices[Math.Max(holdIndicatorPositionBox.SelectedIndex, 0)].Id;
-
-
-    public int PopupOpacityPercent =>
-        ZetlPopupOpacity.Clamp((int)(popupOpacityBox.Value ?? ZetlPopupOpacity.Maximum));
-
-    // The Hold Actions page as saved settings: only rules changed from the default.
-    public List<ZetlGestureRuleSetting> HoldActionRules =>
-        ZetlGestureRules.Overrides(holdActionRows.Select(row => row.Rule with
-        {
-            ActionId = row.Choices[Math.Max(row.Box.SelectedIndex, 0)].Id
-        }));
 
     private readonly List<HoldActionRow> holdActionRows = [];
 
@@ -390,51 +401,6 @@ internal partial class ZetlSettingsWindow : Window
         box.SelectedIndex = Math.Max(index, 0);
     }
 
-    public string IdleCopyCapture => idleCopyCaptureBox.SelectedIndex == 1
-        ? ZetlIdleCopyCapture.Journal
-        : ZetlIdleCopyCapture.Off;
-    public string JournalInterval => journalIntervalBox.SelectedItem as string ?? "Weekly";
-
-    // Zetl Advanced getters
-    public int LogRetentionDays => (int)(logRetentionDaysBox.Value ?? 14);
-    public int LogMaxNotesPerDay => (int)(logMaxNotesBox.Value ?? 2000);
-    public int LogFlushIntervalMs => (int)(logFlushMsBox.Value ?? 5000);
-    public int MaxUndoActions => (int)(maxUndoBox.Value ?? 100);
-    public int ClipboardPollIntervalMs => (int)(clipPollMsBox.Value ?? 20);
-    public int ClipboardObservationTimeoutMs => (int)(clipObsTimeoutMsBox.Value ?? 500);
-    public int AutoCaptureClipboardTimeoutMs => (int)(autoCaptureTimeoutMsBox.Value ?? 75);
-    public int PopClipboardDelayMs => (int)(popClipDelayMsBox.Value ?? 75);
-    public int ReplayClipboardRestoreDelayMs => (int)(replayRestoreDelayMsBox.Value ?? 150);
-    public int DownloadTimeoutSeconds => (int)(downloadTimeoutBox.Value ?? 10);
-
-    // Kastn General getters
-    public bool KastnAutosave => kastnAutosaveBox.IsChecked == true;
-    public string KastnStartup => kastnStartupBox.SelectedIndex == 1
-        ? ZetlKastnStartup.LastProject
-        : ZetlKastnStartup.Landing;
-    public string KastnDefaultViewId => (kastnDefaultViewBox.SelectedItem as ViewChoice)?.Id ?? "";
-    public string KastnMainLaneLabel => ZetlLaneLabels.Trim(kastnMainLaneLabelBox.Text);
-    public string KastnAlternateLaneLabel => ZetlLaneLabels.Trim(kastnAlternateLaneLabelBox.Text);
-    public bool KastnMinimizeAfterTemplate => kastnMinimizeAfterTemplateBox.IsChecked == true;
-    public bool KastnCloseToTray => kastnCloseToTrayBox.IsChecked == true;
-    public string KastnTemporaryTemplateLaneDefault => kastnTemporaryTemplateLaneBox.SelectedIndex switch
-    {
-        1 => ZetlStateRules.NormalLane,
-        2 => ZetlStateRules.ShiftLane,
-        _ => ZetlKastnTemplateLaneDefault.Ask
-    };
-    public bool KastnPreferSlipKindOverBucketKind => kastnPreferSlipKindOverBucketKindBox.IsChecked == true;
-
-    // Kastn Advanced getters
-    public string UntitledSlipTitle => string.IsNullOrWhiteSpace(untitledSlipTitleBox.Text) ? "Untitled" : untitledSlipTitleBox.Text;
-    public int MaxSlipLabelLength => (int)(maxSlipLabelLengthBox.Value ?? 24);
-    public string PdfPageFormat => pdfPageFormatBox.SelectedIndex == 1 ? "A4" : "Letter";
-    public int PdfFontSize => (int)(pdfFontSizeBox.Value ?? 11);
-
-    // Chordl getters
-    public int HoldDelayMs => (int)(holdDelayMsBox.Value ?? 353);
-    public int RepeatSuppressionDelayMs => (int)(repeatSuppressionDelayMsBox.Value ?? 33);
-
     private static decimal Clamp(int value, int min, int max)
     {
         return Math.Min(max, Math.Max(min, value));
@@ -457,33 +423,23 @@ internal partial class ZetlSettingsWindow : Window
         public override string ToString() => Label;
     }
 
-    // ==========================================
-    // THEME EDITOR CORE LOGIC (Integrated)
-    // ==========================================
-    private ZetlThemePalette? ActivePalette =>
-        workingTheme is null ? null :
-        string.Equals(
-            SelectedVariant == "System" ? themeManager!.EffectiveVariant : SelectedVariant,
-            "Light",
-            StringComparison.Ordinal)
-            ? workingTheme.Light
-            : workingTheme.Dark;
+    private ZetlThemePalette? ActivePalette => themeSession?.ActivePalette;
 
     private string SelectedVariant =>
         variantBox.SelectedItem as string ?? "System";
 
     private void ReloadThemes(string selectedId)
     {
-        if (themeStore is null || themeBox is null || variantBox is null || themeManager is null)
+        if (themeSession is null)
         {
             return;
         }
         refreshing = true;
-        var themes = themeStore.LoadAll().ToList();
+        var themes = themeSession.LoadThemes();
         themeBox.ItemsSource = themes;
         themeBox.SelectedItem = themes.FirstOrDefault(theme => theme.Id == selectedId)
             ?? themes[0];
-        variantBox.SelectedItem = themeManager.CurrentVariant;
+        variantBox.SelectedItem = themeSession.CurrentVariant;
         refreshing = false;
         SelectTheme();
     }
@@ -495,9 +451,8 @@ internal partial class ZetlSettingsWindow : Window
             return;
         }
 
-        workingTheme = ZetlThemeDefaults.Clone(selected);
+        themeSession!.Select(selected);
         RefreshAllThemeFields();
-        dirty = true;
         ApplyLivePreview();
     }
 
@@ -552,7 +507,7 @@ internal partial class ZetlSettingsWindow : Window
             return;
         }
 
-        dirty = true;
+        themeSession!.MarkDirty();
         ApplyLivePreview();
     }
 
@@ -596,13 +551,13 @@ internal partial class ZetlSettingsWindow : Window
     {
         if (themeManager is not null && workingTheme is not null && ReadThemeFields())
         {
-            themeManager.Apply(workingTheme, SelectedVariant);
+            themeSession!.Preview();
         }
     }
 
     private async Task SaveThemeAsync()
     {
-        if (workingTheme is null || themeStore is null)
+        if (themeSession is null)
         {
             return;
         }
@@ -611,24 +566,19 @@ internal partial class ZetlSettingsWindow : Window
             return;
         }
 
-        if (ZetlThemeDefaults.IsBuiltIn(workingTheme.Id)
-            && !ThemeMatchesBuiltIn())
+        if (themeSession.RequiresSaveAs)
         {
             await SaveThemeAsAsync();
             return;
         }
 
-        if (!ZetlThemeDefaults.IsBuiltIn(workingTheme.Id))
-        {
-            themeStore.Save(workingTheme);
-        }
-
-        CommitActiveTheme();
+        themeSession.Save();
+        ShowThemeSaved();
     }
 
     private async Task SaveThemeAsAsync()
     {
-        if (workingTheme is null || themeStore is null)
+        if (themeSession is null)
         {
             return;
         }
@@ -644,34 +594,14 @@ internal partial class ZetlSettingsWindow : Window
             return;
         }
 
-        workingTheme.Name = prompt.Value;
-        workingTheme.Id = ZetlThemeDefaults.CreateId(prompt.Value);
-        themeStore.Save(workingTheme);
-        CommitActiveTheme();
-        ReloadThemes(workingTheme.Id);
-        baselineTheme = ZetlThemeDefaults.Clone(workingTheme);
-        baselineVariant = SelectedVariant;
-        dirty = false;
+        themeSession.SaveAs(prompt.Value);
+        ShowThemeSaved();
+        ReloadThemes(themeSession.WorkingTheme.Id);
+        themeSession.AcceptBaseline();
     }
 
-    private void CommitActiveTheme()
+    private void ShowThemeSaved()
     {
-        if (workingTheme is null || themeManager is null)
-        {
-            return;
-        }
-        themeManager.Apply(workingTheme, SelectedVariant);
-        // Persist the committed choice; live previews and baseline restores above
-        // apply without saving.
-        if (settingsStore is not null)
-        {
-            settingsStore.Settings.ThemeId = themeManager.CurrentTheme.Id;
-            settingsStore.Settings.ThemeVariant = themeManager.CurrentVariant;
-            settingsStore.Save();
-        }
-        baselineTheme = ZetlThemeDefaults.Clone(workingTheme);
-        baselineVariant = SelectedVariant;
-        dirty = false;
         themeValidationText.Text = "Theme saved and activated.";
         themeValidationText.IsVisible = true;
     }
@@ -682,23 +612,14 @@ internal partial class ZetlSettingsWindow : Window
         {
             return;
         }
-        var reset = ZetlThemeDefaults.FindBuiltIn(workingTheme.Id)
-            ?? ZetlThemeDefaults.Create();
-        if (!ZetlThemeDefaults.IsBuiltIn(workingTheme.Id))
-        {
-            reset.Id = workingTheme.Id;
-            reset.Name = workingTheme.Name;
-        }
-
-        workingTheme = reset;
-        dirty = true;
+        themeSession!.Reset();
         RefreshAllThemeFields();
         ApplyLivePreview();
     }
 
     private async Task ImportThemeAsync()
     {
-        if (themeStore is null)
+        if (themeSession is null)
         {
             return;
         }
@@ -722,7 +643,7 @@ internal partial class ZetlSettingsWindow : Window
 
         try
         {
-            var imported = themeStore.Import(path);
+            var imported = themeSession.Import(path);
             ReloadThemes(imported.Id);
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
@@ -762,7 +683,7 @@ internal partial class ZetlSettingsWindow : Window
 
         try
         {
-            ZetlThemeStore.Export(path, workingTheme);
+            themeSession!.Export(path);
             themeValidationText.Text = "Theme exported.";
             themeValidationText.IsVisible = true;
         }
@@ -794,26 +715,6 @@ internal partial class ZetlSettingsWindow : Window
                 colorSwatches[index].BorderBrush = Brushes.Red;
             }
         }
-    }
-
-    private bool ThemeMatchesBuiltIn()
-    {
-        if (workingTheme is null)
-        {
-            return false;
-        }
-        var builtIn = ZetlThemeDefaults.FindBuiltIn(workingTheme.Id);
-        if (builtIn is null)
-        {
-            return false;
-        }
-
-        return System.Text.Json.JsonSerializer.Serialize(
-                workingTheme,
-                JsonFile.Options)
-            == System.Text.Json.JsonSerializer.Serialize(
-                builtIn,
-                JsonFile.Options);
     }
 
     private IEnumerable<NumericUpDown> NumericFields()

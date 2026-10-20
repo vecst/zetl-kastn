@@ -52,8 +52,11 @@ internal sealed class AvaloniaNotificationService : IZetlNotificationSink, IDisp
 
     public void ShowHistory()
     {
-        historyWindow ??= new NotificationHistoryWindow(history);
-        historyWindow.Closed += (_, _) => historyWindow = null;
+        if (historyWindow is null)
+        {
+            historyWindow = new NotificationHistoryWindow(history);
+            historyWindow.Closed += (_, _) => historyWindow = null;
+        }
         historyWindow.RefreshEntries(history);
         ZetlWindowActivation.Show(historyWindow);
     }

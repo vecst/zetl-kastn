@@ -3,10 +3,10 @@ using Avalonia.Threading;
 
 namespace ZETL;
 
-// A popup that should dismiss when the user clicks outside the app.
-internal interface IClickAwayDismissable
+internal interface IZetlClickAwayWatcher
 {
-    void DismissFromClickAway();
+    void Start();
+    void Stop();
 }
 
 // Detects click-away from open popups by polling, instead of the global
@@ -24,7 +24,7 @@ internal interface IClickAwayDismissable
 // cases that event misses. On Linux (X11 under Xwayland) it is the only
 // signal: Avalonia's activation tracking misses activations Zetl requests
 // as a tool, so it watches X11 keyboard focus instead.
-internal sealed class ZetlClickAwayWatcher
+internal sealed class ZetlClickAwayWatcher : IZetlClickAwayWatcher
 {
     private const int VkLeftButton = 0x01;
     private const uint GaRoot = 2;

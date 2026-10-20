@@ -42,10 +42,29 @@
                 Classes="surface"
                 BorderThickness="1"
                 CornerRadius="4">
-          <ScrollViewer VerticalScrollBarVisibility="Auto"
-                        HorizontalScrollBarVisibility="Disabled">
             <Grid Margin="8">
-              <StackPanel x:Name="selectionHost" Spacing="8" />
+              <ListBox x:Name="selectionHost"
+                       Background="Transparent"
+                       ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <ListBox.Styles>
+                  <Style Selector="ListBoxItem">
+                    <Setter Property="Padding" Value="0" />
+                    <Setter Property="MinHeight" Value="0" />
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                  </Style>
+                </ListBox.Styles>
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay}"
+                              IsThreeState="{Binding IsHeader}"
+                              FontWeight="{Binding Weight}"
+                              Margin="{Binding Indent}"
+                              HorizontalContentAlignment="Stretch">
+                      <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
+                    </CheckBox>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
               <TextBlock x:Name="emptySelectionText"
                          Text="No slips match this source and session filter."
                          TextWrapping="Wrap"
@@ -53,7 +72,6 @@
                          Margin="4"
                          IsVisible="False" />
             </Grid>
-          </ScrollViewer>
         </Border>
       </Grid>
 
@@ -61,7 +79,7 @@
                     Width="8"
                     ResizeDirection="Columns" />
 
-      <Grid Grid.Column="2" RowDefinitions="Auto,*">
+      <Grid Grid.Column="2" RowDefinitions="Auto,*,Auto">
         <TextBlock Grid.Row="0"
                    Text="Preview"
                    FontWeight="SemiBold"
@@ -74,6 +92,15 @@
                  FontFamily="{DynamicResource ZetlMonoFontFamily}"
                  ScrollViewer.HorizontalScrollBarVisibility="Auto"
                  ScrollViewer.VerticalScrollBarVisibility="Auto" />
+        <Grid Grid.Row="2" x:Name="previewStatusPanel" IsVisible="False"
+              ColumnDefinitions="*,Auto" ColumnSpacing="8" Margin="0,6,0,0">
+          <TextBlock x:Name="previewNotice"
+                     Classes="muted"
+                     TextWrapping="Wrap"
+                     VerticalAlignment="Center" />
+          <Button Grid.Column="1" x:Name="fullPreviewButton"
+                  Content="Show full preview" />
+        </Grid>
       </Grid>
     </Grid>
 

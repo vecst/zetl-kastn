@@ -9,7 +9,7 @@ namespace ZETL;
 // settle-delay arm timer, the armed flag, and the Deactivated/Closing wiring.
 // Subclasses supply the dismissal action plus the guard that suppresses it
 // while a completion or an owned child dialog is active.
-internal abstract class ZetlPopupWindow : Window, IClickAwayDismissable
+internal abstract class ZetlPopupWindow : Window
 {
     private readonly DispatcherTimer armTimer = new()
     {

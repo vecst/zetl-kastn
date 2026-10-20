@@ -53,9 +53,13 @@ Ideas not yet committed to any roadmap are collected in [`ideas.md`](ideas.md).
   layout measurements, tree row reuse and the remaining rendering costs
 - [`zetl-popup-memory.md`](zetl-popup-memory.md) — native quick-note/hold-indicator
   lifetime checks and Windows renderer memory measurements
+- [`board-compose-load-measurements.md`](board-compose-load-measurements.md) —
+  large Board/Compose load costs, real offscreen rendering and next optimization targets
 
 ## Focused Design Records
 
+- [`zetl-app-cleanup-audit.md`](zetl-app-cleanup-audit.md) — Zetl.App file map,
+  functional owners, helper reuse and source/runtime reduction candidates
 - [`kastn-mainwindow-audit.md`](kastn-mainwindow-audit.md) — MainWindow ownership
   map, confirmed stale code, and the proposed cleanup sequence
 - [`hold-shortcut-ideas-discussion.md`](hold-shortcut-ideas-discussion.md) — post-RC

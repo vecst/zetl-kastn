@@ -31,26 +31,32 @@ internal sealed class ZetlImageUrlResolver : IImageUrlResolver
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
     private const string AcceptHeader =
         "image/avif,image/webp,image/png,image/*;q=0.8,*/*;q=0.5";
-    private TimeSpan DownloadTimeout => TimeSpan.FromSeconds(new ZetlAppSettingsStore().Settings.DownloadTimeoutSeconds);
+    private static readonly TimeSpan DefaultDownloadTimeout =
+        TimeSpan.FromSeconds(new ZetlAppSettings().DownloadTimeoutSeconds);
     private static readonly HttpClient SharedClient = CreateClient();
 
     private readonly HttpClient client;
     private readonly Action<string>? log;
     private readonly Func<Uri, CancellationToken, Task<(byte[] Bytes, string FinalUrl)?>> curlDownloader;
+    private readonly Func<TimeSpan> getDownloadTimeout;
 
-    public ZetlImageUrlResolver(Action<string>? log = null)
-        : this(SharedClient, log)
+    public ZetlImageUrlResolver(Action<string>? log = null, Func<TimeSpan>? getDownloadTimeout = null)
+        : this(SharedClient, log, getDownloadTimeout: getDownloadTimeout)
     {
     }
 
     internal ZetlImageUrlResolver(
         HttpClient client,
         Action<string>? log = null,
-        Func<Uri, CancellationToken, Task<(byte[] Bytes, string FinalUrl)?>>? curlDownloader = null)
+        Func<Uri, CancellationToken, Task<(byte[] Bytes, string FinalUrl)?>>? curlDownloader = null,
+        Func<TimeSpan>? getDownloadTimeout = null)
     {
         this.client = client;
         this.log = log;
         this.curlDownloader = curlDownloader ?? CurlDownloadAsync;
+        // Standalone callers use the built-in default. The application supplies
+        // its current profile's value without reloading settings for each URL.
+        this.getDownloadTimeout = getDownloadTimeout ?? (() => DefaultDownloadTimeout);
     }
 
     public async Task<ZetlResolvedImageUrl?> TryResolveAsync(string text)
@@ -68,7 +74,7 @@ internal sealed class ZetlImageUrlResolver : IImageUrlResolver
             return null;
         }
 
-        using var timeout = new CancellationTokenSource(DownloadTimeout);
+        using var timeout = new CancellationTokenSource(getDownloadTimeout());
         try
         {
             var downloaded = await DownloadAsync(uri, timeout.Token);

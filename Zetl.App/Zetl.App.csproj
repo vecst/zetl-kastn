@@ -27,6 +27,8 @@
     <ProjectReference Include="..\Zetl.UI\Zetl.UI.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Zetl.Tests" />
+    <InternalsVisibleTo Include="BoardComposeLoadProbe" />
     <None Remove="..\hotkeys.json" />
     <EmbeddedResource Include="..\hotkeys.json">
       <LogicalName>hotkeys.json</LogicalName>

@@ -13,12 +13,15 @@ internal partial class BoardWindow : ZetlPopupWindow
     private readonly bool shiftedLane;
     private readonly Action<string>? openInKastn;
     private readonly Func<ZetlTemplateDocument, string, bool, ZetlProject?>? createProjectFromTemplate;
+    private readonly ZetlBoardImageCache images = null!;
+    private readonly ZetlBoardThumbnailViewport thumbnails = null!;
     private bool refreshing;
+    private int refreshQueued;
+    private volatile bool retired;
     private bool childDialogOpen;
     // The slip in the editor and the text it was loaded with.
     private readonly ZetlBoardNoteDraft noteDraft = new();
     private List<BoardNoteItem> noteItems = [];
-    private Bitmap? selectedImagePreview;
 
     // Non-null while a new note is being composed: an in-memory draft that lives
     // only in the editor and is not added to the store until it has non-blank
@@ -45,14 +48,22 @@ internal partial class BoardWindow : ZetlPopupWindow
         bool shiftedLane = false,
         ZetlTemplateStore? templateStore = null,
         Action<string>? openInKastn = null,
-        Func<ZetlTemplateDocument, string, bool, ZetlProject?>? createProjectFromTemplate = null)
+        Func<ZetlTemplateDocument, string, bool, ZetlProject?>? createProjectFromTemplate = null,
+        Func<ZetlProject, ZetlSlip, byte[]?>? readImage = null,
+        Func<byte[], int, Bitmap>? decodeImage = null)
     {
         this.store = store;
         this.shiftedLane = shiftedLane;
         this.templateStore = templateStore ?? new ZetlTemplateStore();
         this.openInKastn = openInKastn;
         this.createProjectFromTemplate = createProjectFromTemplate;
+        images = new ZetlBoardImageCache(readImage ?? store.ReadImageAsset, decodeImage ?? DecodeImage);
         InitializeComponent();
+        thumbnails = new ZetlBoardThumbnailViewport(noteList, imagePreview, images);
+        noteList.LayoutUpdated += (_, _) =>
+        {
+            if (!retired && !refreshing) thumbnails.Refresh(ActiveProject);
+        };
 
         Title = shiftedLane ? "Zetl Board - Shift" : "Zetl Board";
         bucketKindBox.ItemsSource = new[] { "Standard", "Replay" };
@@ -141,8 +152,11 @@ internal partial class BoardWindow : ZetlPopupWindow
             HandleAdditionalShortcut);
         Closed += (_, _) =>
         {
+            retired = true;
             store.Changed -= OnStoreChanged;
+            refreshing = true;
             DisposeNoteImages();
+            images.Dispose();
         };
         store.Changed += OnStoreChanged;
 
@@ -171,12 +185,17 @@ internal partial class BoardWindow : ZetlPopupWindow
 
     private void OnStoreChanged(object? sender, EventArgs args)
     {
-        Dispatcher.UIThread.Post(() => RefreshFromStore());
+        if (retired || Interlocked.Exchange(ref refreshQueued, 1) != 0) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            Interlocked.Exchange(ref refreshQueued, 0);
+            if (!retired) RefreshFromStore();
+        });
     }
 
     private void RefreshFromStore(bool preferActiveProject = false)
     {
-        if (store is null)
+        if (store is null || retired)
         {
             return;
         }
@@ -306,11 +325,14 @@ internal partial class BoardWindow : ZetlPopupWindow
                 : "Standard";
             createNoteButton.IsEnabled = true;
 
-            DisposeNoteImages();
-            noteItems = bucket.Slips
-                .Select(slip => CreateNoteItem(ActiveProject!, slip))
+            var items = bucket.Slips
+                .Select(slip => new BoardNoteItem(slip))
                 .ToList();
-            noteList.ItemsSource = noteItems;
+            if (!noteItems.SequenceEqual(items))
+            {
+                noteItems = items;
+                noteList.ItemsSource = noteItems;
+            }
             // While composing a new note the draft isn't in the list yet; keep
             // the list unselected so a background refresh doesn't yank focus onto
             // an existing note mid-typing.
@@ -318,6 +340,7 @@ internal partial class BoardWindow : ZetlPopupWindow
                 ? null
                 : noteItems.FirstOrDefault(item => item.Slip.Id == selectedNoteId)
                     ?? noteItems.LastOrDefault();
+            thumbnails.RetryMissing();
             RefreshSelectedNote();
         }
         finally
@@ -362,10 +385,11 @@ internal partial class BoardWindow : ZetlPopupWindow
         // log flushing while you type): if the same note is still selected and the
         // editor holds typing not yet written, keep it. Anything else reloads,
         // including a newer text another writer (Kastn) saved meanwhile.
-        if (noteDraft.Slip is { IsImage: false } shown
+        if (noteDraft.Slip is { } shown
             && ActiveNote?.Id == shown.Id
-            && noteDraft.IsEdited(noteEditor.Text))
+            && noteDraft.IsEdited(shown.IsImage ? imageCaptionBox.Text : noteEditor.Text))
         {
+            SetSelectedImagePreview(ActiveProject, shown.IsImage ? shown : null);
             return;
         }
 
@@ -377,9 +401,7 @@ internal partial class BoardWindow : ZetlPopupWindow
         noteEditor.IsVisible = !isImage;
         noteEditor.IsEnabled = editingNote is not null && !isImage;
         imagePreviewPanel.IsVisible = isImage;
-        SetSelectedImagePreview(isImage && ActiveProject is { } project
-            ? store.ReadImageAsset(project, editingNote!)
-            : null);
+        SetSelectedImagePreview(ActiveProject, isImage ? editingNote : null);
         deleteNoteButton.IsEnabled = editingNote is not null;
     }
 
@@ -606,7 +628,7 @@ internal partial class BoardWindow : ZetlPopupWindow
             noteEditor.IsEnabled = true;
             imagePreviewPanel.IsVisible = false;
             imageCaptionBox.Text = "";
-            SetSelectedImagePreview(null);
+            SetSelectedImagePreview(null, null);
             deleteNoteButton.IsEnabled = false;
         }
         finally
@@ -626,58 +648,22 @@ internal partial class BoardWindow : ZetlPopupWindow
         }
     }
 
-    private BoardNoteItem CreateNoteItem(ZetlProject project, ZetlSlip note)
+    private void SetSelectedImagePreview(ZetlProject? project, ZetlSlip? note)
     {
-        Bitmap? thumbnail = null;
-        if (note.IsImage && store.ReadImageAsset(project, note) is { } bytes)
-        {
-            try
-            {
-                using var stream = new MemoryStream(bytes, writable: false);
-                thumbnail = Bitmap.DecodeToWidth(stream, 144);
-            }
-            catch (Exception ex) when (ex is ArgumentException or IOException)
-            {
-                thumbnail = null;
-            }
-        }
-
-        return new BoardNoteItem(note, thumbnail);
-    }
-
-    private void SetSelectedImagePreview(byte[]? bytes)
-    {
-        selectedImagePreview?.Dispose();
-        selectedImagePreview = null;
-        imagePreview.Source = null;
-        if (bytes is null)
-        {
-            return;
-        }
-
-        try
-        {
-            using var stream = new MemoryStream(bytes, writable: false);
-            selectedImagePreview = Bitmap.DecodeToWidth(stream, 900);
-            imagePreview.Source = selectedImagePreview;
-        }
-        catch (Exception ex) when (ex is ArgumentException or IOException)
-        {
-            selectedImagePreview = null;
-        }
+        thumbnails.SetPreview(project, note);
     }
 
     private void DisposeNoteImages()
     {
-        foreach (var item in noteItems)
-        {
-            item.Thumbnail?.Dispose();
-        }
-
+        noteList.ItemsSource = null;
         noteItems = [];
-        selectedImagePreview?.Dispose();
-        selectedImagePreview = null;
-        imagePreview.Source = null;
+        thumbnails.Clear();
+    }
+
+    private static Bitmap DecodeImage(byte[] bytes, int width)
+    {
+        using var stream = new MemoryStream(bytes, writable: false);
+        return Bitmap.DecodeToWidth(stream, width);
     }
 
     private void ToggleActiveProjectFromControl()
@@ -759,10 +745,14 @@ internal partial class BoardWindow : ZetlPopupWindow
     }
 }
 
-internal sealed record BoardNoteItem(ZetlSlip Slip, Bitmap? Thumbnail)
+internal sealed record BoardNoteItem(ZetlSlip Slip)
 {
-    public string DisplayText => Slip.DisplayText;
-    public bool IsImage => Slip.IsImage;
-    public bool HasCaptureOrigin => Slip.HasCaptureOrigin;
-    public string CaptureOriginLabel => Slip.CaptureOriginLabel;
+    // Capture presentation values: the store mutates Slip in place. Record
+    // equality must still notice changed captions/origins before reusing rows.
+    public string DisplayText { get; } = Slip.DisplayText;
+    public bool IsImage { get; } = Slip.IsImage;
+    public bool HasCaptureOrigin { get; } = Slip.HasCaptureOrigin;
+    public string CaptureOriginLabel { get; } = Slip.CaptureOriginLabel;
+    public string? ImagePath { get; } = Slip.Image?.RelativePath;
+    public string? ImageSha { get; } = Slip.Image?.Sha256;
 }
