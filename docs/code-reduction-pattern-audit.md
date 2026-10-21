@@ -5,6 +5,10 @@ This is a source review and a list of candidates for small experiments. It does
 not authorize a broad rewrite or establish a promised line-count reduction.
 No production code changed during this review.
 
+Implementation tracking now lives in the
+[code reduction worklist](code-reduction-worklist.md), starting with the six
+slip command handlers. This audit remains the supporting review record.
+
 ## Scope and counting
 
 All 248 tracked C# files outside `Zetl.Tests/` and `tools/` were inventoried by
@@ -367,5 +371,6 @@ Native desktop checks remain separate from those automated results.
 - [IPC contracts and lifecycle](kastn-ipc.md)
 - [Board, Compose and Markdown load measurements](board-compose-load-measurements.md)
 
-These candidates are a review backlog, not a claim that release-roadmap work is
-complete or that every listed extraction should be implemented.
+The linked worklist tracks evaluation of these candidates. Their inclusion does
+not imply that every extraction will be retained or that release-roadmap work
+is complete.

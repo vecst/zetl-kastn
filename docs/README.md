@@ -13,6 +13,8 @@ implementation context.
 
 ## Current Roadmaps
 
+- [`code-reduction-worklist.md`](code-reduction-worklist.md) — behavior-preserving
+  source reduction batches, validation gates and experiment outcomes
 - [`rc-code-health-worklist.md`](rc-code-health-worklist.md) — P1/P2 release
   risks, cleanup sequencing, and acceptance gates
 

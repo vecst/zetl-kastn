@@ -4,6 +4,11 @@ This is the authoritative roadmap for remaining Kastn/Zetl product work.
 Product direction lives in [`kastn.md`](kastn.md); current workbench behavior
 lives in [`kastn-workbench.md`](kastn-workbench.md).
 
+The October 20 behavior-preserving source reduction pass has its own
+[worklist](code-reduction-worklist.md), based on the
+[pattern audit](code-reduction-pattern-audit.md). It tracks maintenance batches
+and measured outcomes separately from the product/release order below.
+
 ## Working Order
 
 Agreed with Lukas on October 8, 2026. Work top to bottom on the main track; the
