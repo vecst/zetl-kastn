@@ -93,6 +93,14 @@ two real shutdown consent/reply checks. Both original and extracted versions
 passed **14 Unix cases**. This is pipe validation on Linux, not a full Linux
 application/UI or desktop smoke pass.
 
+The same extracted self-contained runner subsequently passed **14 cases
+directly on an AerynOS 2026.08 x86-64 desktop**, using Linux
+`7.2.9-66.stable`. It ran over SSH in an isolated temporary directory, which was
+removed afterward. The host had no .NET CLI installed; no runtime installation
+was needed. Its output is retained locally as
+`artifacts/test-results/cr06/cr06-aerynos-after.log`. This adds native AerynOS
+pipe evidence; it does not exercise graphical desktop behavior.
+
 A separate ignored negative-control copy deliberately moved successor creation
 until after connection disposal. The Unix queued-request case then timed out
 waiting for its second message and the runner exited with failure. Both real

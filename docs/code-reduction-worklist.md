@@ -422,8 +422,7 @@ change.
 
 ### CR-06 — Implemented October 20, 2026
 
-Checkpoint: the commit containing this entry, titled
-`Share control pipe listener ownership`.
+Checkpoint: `3bfa98b` — `Share control pipe listener ownership`.
 
 - An internal Core listener now owns start/cancel/accept/replacement/disposal for
   both hosts. Each host retains protocol parsing, request limits and failure
@@ -443,6 +442,10 @@ Checkpoint: the commit containing this entry, titled
   consent/reply checks. An isolated deliberate listener-gap variant failed the
   queued-request case as expected. The actual sources passed again; no fault
   was injected into the production project.
+- The same extracted runner subsequently passed **14 cases directly on AerynOS
+  2026.08 x86-64** over SSH. Its isolated temporary directory was removed after
+  validation; output is saved in `cr06-aerynos-after.log`. No runtime was
+  installed and no graphical desktop smoke pass is claimed.
 - Windows TRX and Unix logs are retained under ignored
   `artifacts/test-results/cr06/`; the temporary Unix runner and negative-control
   copy are ignored analysis artifacts. This verifies Linux pipe behavior, not
