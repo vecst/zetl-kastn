@@ -71,24 +71,24 @@ unchanged, and the helper does not require a general mutation framework.
 
 ### CR-03 — Project metadata target lookup and revision checks
 
-**Status:** Ready; next task. **Depends on:** CR-01 and CR-02 evaluations (complete).
+**Status:** Implemented; validation recorded below. **Depends on:** CR-01 and CR-02 evaluations (complete).
 
 Scope: `RenameProject`, `SetProjectStatus`, `SetJournalMode`, `SetProjectView`,
 `SaveProjectView`, `DeleteProjectView` and `DeleteProject`.
 
-- [ ] Evaluate a project-specific lookup/revision helper without forcing the
+- [x] Evaluate a project-specific lookup/revision helper without forcing the
   bucket/slip return shape onto it.
-- [ ] Preserve metadata revision versus project change sequence, view validation,
+- [x] Preserve metadata revision versus project change sequence, view validation,
   final deletion sequence and existing response payloads.
-- [ ] Leave creation, activation and read handlers outside the helper.
-- [ ] Run relevant service/contract tests and record the net source change.
+- [x] Leave creation, activation and read handlers outside the helper.
+- [x] Run relevant service/contract tests and record the net source change.
 
 **Done when:** The shared opening is smaller across all seven callers and
 project-specific mutation/deletion behavior remains explicit.
 
 ### CR-04 — Validated name prompts
 
-**Status:** Pending; independent of service changes. **Depends on:** Nothing.
+**Status:** Ready; next task, independent of service changes. **Depends on:** Nothing.
 
 Scope: `PromptAsync` and `PromptTemplateProjectAsync` in
 [`KastnDialogs`](../Kastn.App/KastnDialogs.cs).
@@ -269,8 +269,7 @@ Checkpoint: `9dcc0b4` — `Consolidate slip mutation target checks`.
 
 ### CR-02 — Implemented October 20, 2026
 
-Checkpoint: the commit containing this entry, titled
-`Consolidate bucket mutation target checks`.
+Checkpoint: `f67dee6` — `Consolidate bucket mutation target checks`.
 
 - `CheckBucketMutationTarget` privately combines the existing bucket lookup,
   not-found response and revision check for all four handlers. It returns the
@@ -305,5 +304,41 @@ Checkpoint: the commit containing this entry, titled
 - No runtime speedup is claimed. Native desktop behavior was not exercised for
   this private service extraction.
 
-Continue with **CR-03**. The end-of-first-pass gate remains open until CR-01
-through CR-04 are evaluated; each batch records its own validation.
+### CR-03 — Implemented October 20, 2026
+
+Checkpoint: the commit containing this entry, titled
+`Consolidate project metadata mutation target checks`.
+
+- `CheckProjectMutationTarget` privately combines project lookup, not-found
+  response and metadata revision checking for the seven handlers. It returns
+  the project directly through an out parameter; it adds no tuple wrapper,
+  callbacks or general mutation framework. Creation, activation and read
+  handlers remain outside it.
+- Service source: **1,379 -> 1,320 lines**, including the helper; net **-59**.
+  Total production source: **56,600 -> 56,541**, still 248 files. Cumulative
+  worklist reduction: **131 lines** from 56,672. Test source grows by 182 lines
+  separately.
+- Nineteen new characterization cases passed against the original handlers
+  before extraction. Project metadata revisions and change sequences are
+  deliberately different to verify the revision scope. Coverage includes
+  missing/stale targets, payload and revision validation precedence, full
+  conflict records, view validation, successful responses/events and cached
+  retries after the project has been removed.
+- Project deletion still reports the captured final sequence with no snapshot
+  payload and a Deleted event; it does not advance the removed object's metadata
+  revision. View deletion still clears an applicable default pointer. View
+  section, reserved-ID, invalid-document and missing-ID/not-found errors retain
+  their ordering after the metadata check.
+- All seven payload/validation/mutation/response tails were compared with the
+  preceding commit and are unchanged. Post-refactor service/contract/view
+  checks: **166 passed / 0 failed**. Solution Release build passed. Raw test
+  results live under ignored `artifacts/test-results/cr03/`.
+- Full Release suite: **1,802 passed / 23 skipped / 0 failed** in
+  `cr03-full-release.trx`. Documentation links and whitespace checks passed.
+- The existing `LinuxClipboardTests.cs` xUnit1031 warning appeared during test
+  compilation; no new warning was introduced. No runtime speedup is claimed,
+  and native desktop behavior was not exercised for this private extraction.
+
+Continue with **CR-04**. The end-of-first-pass gate remains open until the
+validated prompt changes are evaluated. VF-01 remains an open, separate
+investigation; passing subsequent suites alone does not resolve it.

@@ -341,21 +341,10 @@ internal sealed class ZetlProjectService
 
     private ZetlResponseEnvelope RenameProject(ZetlCommandEnvelope command)
     {
-        var project = FindProject(command.ProjectId!);
-        if (project is null)
+        var error = CheckProjectMutationTarget(command, out var project);
+        if (error is not null)
         {
-            return NotFound(command, ZetlEntityKind.Project, command.ProjectId!);
-        }
-
-        var conflict = CheckRevision(
-            command,
-            ZetlEntityKind.Project,
-            project.Id,
-            project.MetadataRevision,
-            ZetlProjectSnapshotMapper.ToSnapshot(project));
-        if (conflict is not null)
-        {
-            return conflict;
+            return error;
         }
 
         var payload = Payload<RenameProjectCommand>(command);
@@ -464,21 +453,10 @@ internal sealed class ZetlProjectService
 
     private ZetlResponseEnvelope SetProjectStatus(ZetlCommandEnvelope command)
     {
-        var project = FindProject(command.ProjectId!);
-        if (project is null)
+        var error = CheckProjectMutationTarget(command, out var project);
+        if (error is not null)
         {
-            return NotFound(command, ZetlEntityKind.Project, command.ProjectId!);
-        }
-
-        var conflict = CheckRevision(
-            command,
-            ZetlEntityKind.Project,
-            project.Id,
-            project.MetadataRevision,
-            ZetlProjectSnapshotMapper.ToSnapshot(project));
-        if (conflict is not null)
-        {
-            return conflict;
+            return error;
         }
 
         var payload = Payload<SetProjectStatusCommand>(command);
@@ -499,21 +477,10 @@ internal sealed class ZetlProjectService
 
     private ZetlResponseEnvelope SetJournalMode(ZetlCommandEnvelope command)
     {
-        var project = FindProject(command.ProjectId!);
-        if (project is null)
+        var error = CheckProjectMutationTarget(command, out var project);
+        if (error is not null)
         {
-            return NotFound(command, ZetlEntityKind.Project, command.ProjectId!);
-        }
-
-        var conflict = CheckRevision(
-            command,
-            ZetlEntityKind.Project,
-            project.Id,
-            project.MetadataRevision,
-            ZetlProjectSnapshotMapper.ToSnapshot(project));
-        if (conflict is not null)
-        {
-            return conflict;
+            return error;
         }
 
         var payload = Payload<SetJournalModeCommand>(command);
@@ -525,21 +492,10 @@ internal sealed class ZetlProjectService
 
     private ZetlResponseEnvelope SetProjectView(ZetlCommandEnvelope command)
     {
-        var project = FindProject(command.ProjectId!);
-        if (project is null)
+        var error = CheckProjectMutationTarget(command, out var project);
+        if (error is not null)
         {
-            return NotFound(command, ZetlEntityKind.Project, command.ProjectId!);
-        }
-
-        var conflict = CheckRevision(
-            command,
-            ZetlEntityKind.Project,
-            project.Id,
-            project.MetadataRevision,
-            ZetlProjectSnapshotMapper.ToSnapshot(project));
-        if (conflict is not null)
-        {
-            return conflict;
+            return error;
         }
 
         var payload = Payload<SetProjectViewCommand>(command);
@@ -551,21 +507,10 @@ internal sealed class ZetlProjectService
 
     private ZetlResponseEnvelope SaveProjectView(ZetlCommandEnvelope command)
     {
-        var project = FindProject(command.ProjectId!);
-        if (project is null)
+        var error = CheckProjectMutationTarget(command, out var project);
+        if (error is not null)
         {
-            return NotFound(command, ZetlEntityKind.Project, command.ProjectId!);
-        }
-
-        var conflict = CheckRevision(
-            command,
-            ZetlEntityKind.Project,
-            project.Id,
-            project.MetadataRevision,
-            ZetlProjectSnapshotMapper.ToSnapshot(project));
-        if (conflict is not null)
-        {
-            return conflict;
+            return error;
         }
 
         var payload = Payload<SaveProjectViewCommand>(command);
@@ -600,21 +545,10 @@ internal sealed class ZetlProjectService
 
     private ZetlResponseEnvelope DeleteProjectView(ZetlCommandEnvelope command)
     {
-        var project = FindProject(command.ProjectId!);
-        if (project is null)
+        var error = CheckProjectMutationTarget(command, out var project);
+        if (error is not null)
         {
-            return NotFound(command, ZetlEntityKind.Project, command.ProjectId!);
-        }
-
-        var conflict = CheckRevision(
-            command,
-            ZetlEntityKind.Project,
-            project.Id,
-            project.MetadataRevision,
-            ZetlProjectSnapshotMapper.ToSnapshot(project));
-        if (conflict is not null)
-        {
-            return conflict;
+            return error;
         }
 
         var payload = Payload<DeleteProjectViewCommand>(command);
@@ -636,21 +570,10 @@ internal sealed class ZetlProjectService
 
     private ZetlResponseEnvelope DeleteProject(ZetlCommandEnvelope command)
     {
-        var project = FindProject(command.ProjectId!);
-        if (project is null)
+        var error = CheckProjectMutationTarget(command, out var project);
+        if (error is not null)
         {
-            return NotFound(command, ZetlEntityKind.Project, command.ProjectId!);
-        }
-
-        var conflict = CheckRevision(
-            command,
-            ZetlEntityKind.Project,
-            project.Id,
-            project.MetadataRevision,
-            ZetlProjectSnapshotMapper.ToSnapshot(project));
-        if (conflict is not null)
-        {
-            return conflict;
+            return error;
         }
 
         var finalSequence = project.ChangeSequence + 1;
@@ -1111,6 +1034,24 @@ internal sealed class ZetlProjectService
             settings.DefaultTsvRowLength,
             settings.ReplayReviewBucketId,
             renderKind);
+    }
+
+    private ZetlResponseEnvelope? CheckProjectMutationTarget(
+        ZetlCommandEnvelope command,
+        out ZetlProject project)
+    {
+        project = FindProject(command.ProjectId!)!;
+        if (project is null)
+        {
+            return NotFound(command, ZetlEntityKind.Project, command.ProjectId!);
+        }
+
+        return CheckRevision(
+            command,
+            ZetlEntityKind.Project,
+            project.Id,
+            project.MetadataRevision,
+            ZetlProjectSnapshotMapper.ToSnapshot(project));
     }
 
     private ZetlResponseEnvelope? CheckBucketMutationTarget(

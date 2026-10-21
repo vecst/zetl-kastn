@@ -219,6 +219,188 @@ public class ZetlProjectServiceTests
         Assert.Equal(first.ProjectChangeSequence, change.ProjectChangeSequence);
     }
 
+    public static TheoryData<ZetlCommandKind> ProjectMetadataMutationKinds => new()
+    {
+        ZetlCommandKind.RenameProject,
+        ZetlCommandKind.SetProjectStatus,
+        ZetlCommandKind.SetJournalMode,
+        ZetlCommandKind.SetProjectView,
+        ZetlCommandKind.SaveProjectView,
+        ZetlCommandKind.DeleteProjectView,
+        ZetlCommandKind.DeleteProject
+    };
+
+    [Theory]
+    [MemberData(nameof(ProjectMetadataMutationKinds))]
+    public void ProjectMutationChecksMetadataRevisionBeforePayload(ZetlCommandKind kind)
+    {
+        using var temp = new TempStateDirectory();
+        var store = CreateStoreWithProject(temp, out var project, out var bucket);
+        store.UpdateProjectName(project, "Current project");
+        store.AddSlip(bucket, "unrelated capture", "copy");
+        Assert.NotEqual(project.MetadataRevision, project.ChangeSequence);
+        var service = new ZetlProjectService(store);
+        var events = new List<ZetlProjectChangedEvent>();
+        service.ProjectChanged += (_, change) => events.Add(change);
+        var before = ZetlProtocolJson.ToElement(ZetlProjectSnapshotMapper.ToSnapshot(project)).GetRawText();
+        var command = ZetlCommandEnvelope.Create(
+            "missing-project", kind, "not a command object", "missing-project", "unused-target", project.MetadataRevision - 1);
+
+        var missing = service.Execute(command);
+        var stale = service.Execute(command with { CommandId = "stale-project", ProjectId = project.Id });
+
+        Assert.Equal(ZetlResponseStatus.NotFound, missing.Status);
+        Assert.Equal("project_not_found", missing.Error?.Code);
+        Assert.Equal(ZetlResponseStatus.Conflict, stale.Status);
+        Assert.Equal(project.Id, stale.ProjectId);
+        Assert.Equal(project.ChangeSequence, stale.ProjectChangeSequence);
+        var conflict = Assert.IsType<ZetlConflict>(stale.Conflict);
+        Assert.Equal(ZetlEntityKind.Project, conflict.TargetKind);
+        Assert.Equal(project.Id, conflict.TargetId);
+        Assert.Equal(project.MetadataRevision - 1, conflict.ExpectedRevision);
+        Assert.Equal(project.MetadataRevision, conflict.ActualRevision);
+        Assert.Equal(before, conflict.Current.GetRawText());
+
+        foreach (var revision in new long?[] { null, 0, -1 })
+        {
+            var invalidRevision = service.Execute(command with
+            {
+                CommandId = $"invalid-revision-{revision}", ExpectedTargetRevision = revision, Payload = null
+            });
+            Assert.Equal(ZetlResponseStatus.ValidationError, invalidRevision.Status);
+            Assert.Equal(revision is null ? "expected_revision_required" : "expected_revision_invalid", invalidRevision.Error?.Code);
+        }
+        if (ZetlContractRules.RequiresPayload(kind))
+        {
+            var missingPayload = service.Execute(command with { CommandId = "missing-payload", Payload = null });
+            Assert.Equal(ZetlResponseStatus.ValidationError, missingPayload.Status);
+            Assert.Equal("payload_required", missingPayload.Error?.Code);
+            var malformed = service.Execute(command with
+            {
+                CommandId = "malformed-payload", ProjectId = project.Id,
+                ExpectedTargetRevision = project.MetadataRevision
+            });
+            Assert.Equal(ZetlResponseStatus.ValidationError, malformed.Status);
+            Assert.Equal("payload_invalid", malformed.Error?.Code);
+        }
+        Assert.Empty(events);
+        Assert.Equal(before, ZetlProtocolJson.ToElement(ZetlProjectSnapshotMapper.ToSnapshot(project)).GetRawText());
+    }
+
+    [Theory]
+    [MemberData(nameof(ProjectMetadataMutationKinds))]
+    public void ProjectMutationRetryPreservesMetadataAndDeletionAcknowledgements(ZetlCommandKind kind)
+    {
+        using var temp = new TempStateDirectory();
+        var store = CreateStoreWithProject(temp, out var project, out var bucket);
+        var view = new ZetlProjectViewSnapshot
+        {
+            Id = "project-report", Name = "Report", Kind = "Markdown",
+            Sections = [new ZetlProjectViewSectionSnapshot { Title = "Notes", Buckets = [bucket.Name] }]
+        };
+        store.SaveProjectView(project, ZetlProjectSnapshotMapper.ToDocument(view));
+        store.SetProjectDefaultView(project, view.Id);
+        store.AddSlip(bucket, "unrelated capture", "copy");
+        var revision = project.MetadataRevision;
+        var sequence = project.ChangeSequence;
+        Assert.NotEqual(revision, sequence);
+        object payload = kind switch
+        {
+            ZetlCommandKind.RenameProject => new RenameProjectCommand { Name = "Renamed" },
+            ZetlCommandKind.SetProjectStatus => new SetProjectStatusCommand { Status = "Finished" },
+            ZetlCommandKind.SetJournalMode => new SetJournalModeCommand { JournalMode = true },
+            ZetlCommandKind.SetProjectView => new SetProjectViewCommand { ViewId = "markdown" },
+            ZetlCommandKind.SaveProjectView => new SaveProjectViewCommand { View = view with { Name = "Updated report" } },
+            ZetlCommandKind.DeleteProjectView => new DeleteProjectViewCommand { ViewId = view.Id },
+            ZetlCommandKind.DeleteProject => new DeleteProjectCommand(),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+        var command = ZetlCommandEnvelope.Create("mutate-once", kind, payload, project.Id, expectedTargetRevision: revision);
+        var service = new ZetlProjectService(store);
+        var events = new List<ZetlProjectChangedEvent>();
+        service.ProjectChanged += (_, change) => events.Add(change);
+
+        var first = service.Execute(command);
+        var retry = service.Execute(command with
+        {
+            ProtocolVersion = -1, ProjectId = "missing-project", ExpectedTargetRevision = null,
+            Payload = ZetlProtocolJson.ToElement("invalid payload")
+        });
+
+        Assert.Equal(ZetlResponseStatus.Success, first.Status);
+        Assert.Same(first, retry);
+        Assert.Equal(project.Id, first.ProjectId);
+        Assert.Equal(sequence + 1, first.ProjectChangeSequence);
+        if (kind == ZetlCommandKind.DeleteProject)
+        {
+            Assert.Null(first.Payload);
+            Assert.DoesNotContain(project, store.State.Projects);
+            Assert.Equal(revision, project.MetadataRevision);
+            Assert.Equal(sequence, project.ChangeSequence);
+        }
+        else
+        {
+            Assert.Equal(revision + 1, project.MetadataRevision);
+            Assert.Equal(sequence + 1, project.ChangeSequence);
+            Assert.Equal(
+                ZetlProtocolJson.ToElement(ZetlProjectSnapshotMapper.ToSnapshot(project)).GetRawText(),
+                first.Payload?.GetRawText());
+            if (kind == ZetlCommandKind.DeleteProjectView)
+            {
+                Assert.Empty(project.Views);
+                Assert.Null(project.DefaultViewId);
+            }
+        }
+        var change = Assert.Single(events);
+        Assert.Equal(kind == ZetlCommandKind.DeleteProject ? ZetlChangeKind.Deleted : ZetlChangeKind.Updated, change.ChangeKind);
+        Assert.Equal(ZetlEntityKind.Project, change.EntityKind);
+        Assert.Equal(project.Id, change.EntityId);
+        Assert.Equal(project.MetadataRevision, change.EntityRevision);
+        Assert.Equal(first.ProjectChangeSequence, change.ProjectChangeSequence);
+    }
+
+    [Theory]
+    [InlineData("empty-sections", "project_view_sections_required")]
+    [InlineData("reserved-id", "project_view_id_reserved")]
+    [InlineData("invalid-name", "project_view_invalid")]
+    [InlineData("empty-delete-id", "project_view_id_required")]
+    [InlineData("missing-delete-id", "project_view_not_found")]
+    public void ProjectViewValidationFollowsMetadataRevisionCheck(string scenario, string expectedError)
+    {
+        using var temp = new TempStateDirectory();
+        var store = CreateStoreWithProject(temp, out var project, out _);
+        var view = new ZetlProjectViewSnapshot
+        {
+            Id = scenario == "reserved-id" ? "markdown" : "report",
+            Name = scenario == "invalid-name" ? "" : "Report",
+            Sections = scenario == "empty-sections" ? [] :
+                [new ZetlProjectViewSectionSnapshot { Title = "Notes", Buckets = ["Inbox"] }]
+        };
+        var deleting = scenario.EndsWith("delete-id", StringComparison.Ordinal);
+        object payload = deleting
+            ? new DeleteProjectViewCommand { ViewId = scenario == "empty-delete-id" ? "" : "missing-view" }
+            : new SaveProjectViewCommand { View = view };
+        var command = ZetlCommandEnvelope.Create(
+            "stale-view", deleting ? ZetlCommandKind.DeleteProjectView : ZetlCommandKind.SaveProjectView,
+            payload, project.Id, expectedTargetRevision: project.MetadataRevision + 1);
+        var service = new ZetlProjectService(store);
+        var events = new List<ZetlProjectChangedEvent>();
+        service.ProjectChanged += (_, change) => events.Add(change);
+        var before = ZetlProtocolJson.ToElement(ZetlProjectSnapshotMapper.ToSnapshot(project)).GetRawText();
+
+        var stale = service.Execute(command);
+        var current = service.Execute(command with
+        {
+            CommandId = "current-view", ExpectedTargetRevision = project.MetadataRevision
+        });
+
+        Assert.Equal(ZetlResponseStatus.Conflict, stale.Status);
+        Assert.Equal(ZetlResponseStatus.ValidationError, current.Status);
+        Assert.Equal(expectedError, current.Error?.Code);
+        Assert.Empty(events);
+        Assert.Equal(before, ZetlProtocolJson.ToElement(ZetlProjectSnapshotMapper.ToSnapshot(project)).GetRawText());
+    }
+
     [Fact] public void UnrelatedCaptureDoesNotConflictWithRename()
     {
         using var temp = new TempStateDirectory();
