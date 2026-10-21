@@ -774,8 +774,10 @@ internal sealed class KastnBoardPresenter : IDisposable
                 Classes = { "muted" },
                 FontSize = 11
             };
-            mainPanel.Children.Add(image);
-            mainPanel.Children.Add(statusText);
+            var picturePanel = new Grid();
+            picturePanel.Children.Add(image);
+            picturePanel.Children.Add(statusText);
+            mainPanel.Children.Add(picturePanel);
             pictureImages = [image];
             if (pictures.TryAcquireDecoded(slip.Picture.Sha256, 260) is { } cachedThumbnail)
             {
@@ -792,6 +794,18 @@ internal sealed class KastnBoardPresenter : IDisposable
         if (footer.Children.Count > 0)
         {
             mainPanel.Children.Add(footer);
+        }
+
+        // Reserve known picture geometry before loading so distant selection
+        // does not move as neighboring thumbnails replace their placeholders.
+        if (slip.Picture is { Width: > 0, Height: > 0 } geometry)
+        {
+            foreach (var image in pictureImages)
+            {
+                var scale = Math.Min(image.MaxWidth / geometry.Width, image.MaxHeight / geometry.Height);
+                image.Width = geometry.Width * scale;
+                image.Height = geometry.Height * scale;
+            }
         }
 
         // The border inherits its KastnTreeNode DataContext from the wrapper, which

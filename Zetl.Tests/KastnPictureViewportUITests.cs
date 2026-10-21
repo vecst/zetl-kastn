@@ -1,3 +1,4 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
@@ -96,7 +97,7 @@ public partial class ZetlUITests
         h.Render(PictureViewportProject(dual));
         IEnumerable<Image> Images() => BoardRecords(h.Board, "boardCards").Keys.Cast<string>()
             .SelectMany(id => ContentControls(h.Board.Card(id)!)).OfType<Image>();
-        await SettlePictures(Images, h.Window);
+        await SettlePictures(Images, h.Window, () => h.Board.Card("note-0") is not null);
         Assert.InRange(h.Board.RealizedCardCount, 1, 32);
         var first = ContentControls(h.Board.Card("note-0")!).OfType<Image>().ToArray();
         Assert.All(first, image => Assert.NotNull(image.Source));
@@ -104,7 +105,7 @@ public partial class ZetlUITests
         h.Board.UpdateSelection("note-95");
         h.Window.UpdateLayout();
         Dispatcher.UIThread.RunJobs();
-        await SettlePictures(Images, h.Window);
+        await SettlePictures(Images, h.Window, () => h.Board.Card("note-95") is not null);
         Assert.NotNull(h.Board.Card("note-95"));
         Assert.All(first, image => Assert.Null(image.Source));
         Assert.InRange(h.Board.RealizedCardCount, 1, 32);
@@ -112,7 +113,7 @@ public partial class ZetlUITests
         h.Board.UpdateSelection("note-0");
         h.Window.UpdateLayout();
         Dispatcher.UIThread.RunJobs();
-        await SettlePictures(Images, h.Window);
+        await SettlePictures(Images, h.Window, () => h.Board.Card("note-0") is not null);
         var returned = ContentControls(h.Board.Card("note-0")!).OfType<Image>().ToArray();
         Assert.All(returned, image => Assert.NotNull(image.Source));
         if (dual) Assert.True(returned[1].IsVisible);
@@ -122,6 +123,105 @@ public partial class ZetlUITests
 
     private static KastnPictureCache PictureViewportCache() => new((_, slip) =>
         Task.FromResult<ZetlPictureContent?>(ReaderPictureContent() with { Sha256 = slip.Picture!.Sha256, SlipId = slip.Id }), decodedBudget: 0);
+
+    [AvaloniaTheory]
+    [InlineData(false, false, "stay", false)]
+    [InlineData(false, true, "stay", false)]
+    [InlineData(true, false, "stay", false)]
+    [InlineData(true, true, "stay", false)]
+    [InlineData(false, false, "selection", false)]
+    [InlineData(false, true, "scroll", false)]
+    [InlineData(false, false, "stay", true)]
+    [InlineData(false, true, "stay", true)]
+    public async Task LateBoardPicturesPreserveVisibleSelectionAndRespectLaterNavigation(bool dual, bool reverse, string navigation, bool evict)
+    {
+        var replies = new Dictionary<string, TaskCompletionSource<ZetlPictureContent?>>();
+        using var pictures = new KastnPictureCache((_, slip) =>
+        {
+            var reply = new TaskCompletionSource<ZetlPictureContent?>();
+            replies.Add(slip.Id, reply);
+            return reply.Task;
+        }, decodedBudget: evict ? 0 : 64L * 1024 * 1024);
+        using var h = new BoardHarness(pictures: pictures);
+        h.Render(PictureViewportProject(dual));
+        IEnumerable<Image> Images() => BoardRecords(h.Board, "boardCards").Keys.Cast<string>()
+            .SelectMany(id => ContentControls(h.Board.Card(id)!)).OfType<Image>();
+        foreach (var (id, reply) in replies.ToArray())
+        {
+            reply.SetResult(ReaderPictureContent() with { Sha256 = id, SlipId = id });
+        }
+        await SettlePictures(Images, h.Window);
+        h.Board.UpdateSelection("note-95");
+        SettleBoard(h);
+        var column = ViewportColumnScroll(h, "render-bucket");
+
+        void AssertVisible(string id)
+        {
+            var card = h.Board.Card(id);
+            Assert.True(card is not null,
+                $"Missing {id}; offset={column.Offset.Y}, realized={string.Join(',', BoardRecords(h.Board, "boardCards").Keys.Cast<string>())}");
+            Assert.True(card!.TranslatePoint(default, column) is { } point
+                && point.Y < column.Viewport.Height && point.Y + card.Bounds.Height > 0,
+                $"{id} must remain in the visible viewport.");
+        }
+
+        AssertVisible("note-95");
+        var pending = replies.Where(pair => !pair.Value.Task.IsCompleted)
+            .OrderBy(pair => int.Parse(pair.Key[5..])).ToArray();
+        Assert.NotEmpty(pending);
+        if (reverse) Array.Reverse(pending);
+        var expected = navigation == "stay" ? "note-95" : "note-0";
+        if (navigation == "selection") h.Board.UpdateSelection(expected);
+        else if (navigation == "scroll") column.Offset = default;
+        SettleBoard(h);
+        if (navigation != "stay") await SettlePictures(Images, h.Window);
+        AssertVisible(expected);
+
+        foreach (var (id, reply) in pending)
+        {
+            var load = h.Board.Card(id) is null ? Task.CompletedTask : BoardPictureLoad(h.Board, id);
+            reply.SetResult(ReaderPictureContent() with { Sha256 = id, SlipId = id });
+            await load.WaitAsync(TimeSpan.FromSeconds(5));
+            SettleBoard(h);
+        }
+        await SettlePictures(Images, h.Window);
+        SettleBoard(h);
+        AssertVisible(expected);
+        Assert.InRange(h.Board.RealizedCardCount, 1, 32);
+        if (navigation != "stay") Assert.Null(h.Board.Card("note-95"));
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BoardPictureCardsKeepTheirHeightAcrossLoadingAndCacheHits(bool dual)
+    {
+        var reply = new TaskCompletionSource<ZetlPictureContent?>();
+        using var pictures = new KastnPictureCache((_, _) => reply.Task);
+        using var h = new BoardHarness(pictures: pictures);
+        var project = PictureViewportProject(dual);
+        project = project with { Slips = project.Slips.Take(1).ToArray() };
+        h.Render(project);
+        SettleBoard(h);
+        var card = h.Board.Card("note-0")!;
+        var height = card.Bounds.Height;
+        var images = ContentControls(card).OfType<Image>().ToArray();
+        Assert.All(images, image => Assert.Null(image.Source));
+        Assert.Equal(dual ? 44 : 120, images[0].Width);
+        Assert.Equal(dual ? 44 : 120, images[0].Height);
+
+        reply.SetResult(ReaderPictureContent() with { Sha256 = "note-0", SlipId = "note-0" });
+        await BoardPictureLoad(h.Board, "note-0").WaitAsync(TimeSpan.FromSeconds(5));
+        SettleBoard(h);
+        Assert.All(images, image => Assert.NotNull(image.Source));
+        Assert.Equal(height, card.Bounds.Height);
+
+        h.Board.Clear();
+        h.Render(project);
+        SettleBoard(h);
+        Assert.Equal(height, h.Board.Card("note-0")!.Bounds.Height);
+        Assert.All(ContentControls(h.Board.Card("note-0")!).OfType<Image>(), image => Assert.NotNull(image.Source));
+    }
 
     private static ZetlProjectSnapshot PictureViewportProject(bool dual = false)
     {
@@ -133,14 +233,13 @@ public partial class ZetlUITests
         }).ToArray() };
     }
 
-    private static async Task SettlePictures(Func<IEnumerable<Image>> images, Window window)
+    private static async Task SettlePictures(Func<IEnumerable<Image>> images, Window window, Func<bool>? ready = null)
     {
         await WaitForConditionAsync(() =>
         {
             window.UpdateLayout();
             var current = images().ToArray();
-            return current.Length > 0 && current.All(image => image.Source is not null);
+            return (ready?.Invoke() ?? true) && current.Length > 0 && current.All(image => image.Source is not null);
         }, "Live picture controls should finish loading.");
-        window.UpdateLayout();
     }
 }

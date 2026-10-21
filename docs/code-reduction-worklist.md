@@ -213,19 +213,23 @@ catalog editor superclass and no partial document copies.
 
 ### VF-01 — Intermittent 96-picture Board selection failure
 
-**Status:** Open; observed during CR-02 validation.
+**Status:** Resolved October 20, 2026; reproduction and validation recorded below.
 
-- [ ] Investigate `NinetySixPictureBoardReleasesPictureAndDualPeekSourcesOnEviction`
+- [x] Investigate `NinetySixPictureBoardReleasesPictureAndDualPeekSourcesOnEviction`
   with `dual: false`: after selecting `note-95` and settling pictures, the card
   was absent at `KastnPictureViewportUITests.cs:108` in the first full run.
-- [ ] Establish reproducible completion/layout ordering and add a controlled
+- [x] Establish reproducible completion/layout ordering and add a controlled
   regression if a defect is confirmed. The direct snapshot/cache harness does
-  not use project service handlers; no Board code changed in CR-02. The cause
-  and its presence on the unchanged parent have not been established.
+  not use project service handlers; no Board code changed in CR-02.
 
-Both Board cases passed on the immediate isolated rerun. Preserve the failing
-TRX and subsequent results under `artifacts/test-results/cr02/`; passing retries
-do not close this investigation.
+Both Board cases passed on the immediate isolated rerun. A later investigation
+controlled late picture replies and reproduced selected-card eviction in both
+completion orders. The relevant Board/viewport/cache/test sources match the
+CR-02 parent. Reserved image geometry and an overlaid loading row now keep
+loading from changing card height; the test also waits for its requested card.
+See the [investigation record](board-picture-selection-investigation.md) and the
+follow-up validation below. Original failure evidence remains under
+`artifacts/test-results/cr02/`.
 
 ## Per-batch completion record
 
@@ -563,7 +567,7 @@ correctness requirement calls for one owner.
 
 ### CR-09 — Implemented October 20, 2026
 
-Checkpoint subject: `Share bucket settings contract conversion`.
+Checkpoint: `825a248` — `Share bucket settings contract conversion`.
 
 - `ZetlProjectSnapshotMapper.ToContract` now owns the exact six-field conversion
   used by bucket snapshots and template-to-create commands: `Kind`,
@@ -609,7 +613,7 @@ Checkpoint subject: `Share bucket settings contract conversion`.
 
 ### Audit queue gate — Complete October 20, 2026
 
-All nine candidate evaluations are closed: seven retained production changes,
+At `825a248`, all nine candidate evaluations are closed: seven retained production changes,
 and CR-05/CR-08 rejected after counting prototypes. CR-07 retained only its
 palette subset and rejected numeric bindings.
 
@@ -622,6 +626,26 @@ palette subset and rejected numeric bindings.
   23 skipped / 0 failed** full suite. These are source-size and regression
   results, not a claim of measured runtime or memory improvement.
 
-Deferred investigations above remain open, including VF-01; passing later suites
-alone does not resolve that Board selection failure. Further abstraction work
-should start from a specific repeated policy or new measurement.
+Deferred investigations above remain open. VF-01's subsequent investigation is
+recorded below. Further abstraction work should start from a specific repeated
+policy or new measurement.
+
+### VF-01 — Board picture layout follow-up October 20, 2026
+
+Checkpoint subject: `Stabilize board picture layout during loading`.
+
+- The [investigation record](board-picture-selection-investigation.md) documents
+  controlled reproduction, relevant source identity at the CR-02 parent, the
+  image/status height changes and the test helper's separate readiness gap.
+- Reserve picture geometry from valid snapshot dimensions and overlay the
+  picture-only loading/error message. Existing scrolling, anchor restoration,
+  cache/lease ownership and cancellation behavior remain unchanged.
+- Ten new regression cases cover ordered replies, both card representations,
+  immediate eviction, later navigation and stable height before/after loading
+  and cached reconstruction. Broader related checks passed **390 cases /
+  19 skipped / 0 failed**; Release build passed. Full Release suite passed
+  **1,863 cases / 23 skipped / 0 failed** in `vf01-full-release.trx`.
+- This correctness follow-up adds **14 production lines**, putting current
+  production at **249 files / 56,481 lines**. Its test-source net change is
+  **+99 lines**. The preceding audit's 205-line saving remains a historical
+  checkpoint; the current net reduction from its baseline is **191 lines**.

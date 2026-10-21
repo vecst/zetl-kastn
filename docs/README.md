@@ -66,6 +66,8 @@ Ideas not yet committed to any roadmap are collected in [`ideas.md`](ideas.md).
   prototype counts and the decision to retain explicit completion sequences
 - [`control-pipe-lifetime-cleanup.md`](control-pipe-lifetime-cleanup.md) — shared
   listener ownership, host protocol boundaries and Windows/Unix validation
+- [`board-picture-selection-investigation.md`](board-picture-selection-investigation.md) —
+  VF-01 reproduction, picture layout stability and viewport test readiness
 - [`zetl-app-cleanup-audit.md`](zetl-app-cleanup-audit.md) — Zetl.App file map,
   functional owners, helper reuse and source/runtime reduction candidates
 - [`kastn-mainwindow-audit.md`](kastn-mainwindow-audit.md) — MainWindow ownership
