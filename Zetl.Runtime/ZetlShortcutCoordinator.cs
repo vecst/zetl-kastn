@@ -225,6 +225,7 @@ internal sealed class ZetlShortcutCoordinator
 
         // The note files into the project chosen in the dialog's selector.
         var noteProject = result.SelectedProject ?? request.Project;
+        ZetlBucket? newProjectBucket = null;
         if (result.CreateNewProject)
         {
             var bucketNames = store.Defaults.ResolvedProjectBuckets;
@@ -233,16 +234,37 @@ internal sealed class ZetlShortcutCoordinator
                 bucketNames,
                 result.SelectedBucketName,
                 request.Shifted);
+            // Default preview ids are their names; inline drafts use unique ids.
+            var bucketsByDraftId = noteProject.Buckets.ToDictionary(
+                bucket => bucket.Name, StringComparer.OrdinalIgnoreCase);
+            foreach (var draft in result.NewProjectBuckets ?? [])
+            {
+                var parentId = draft.ParentBucketId is not null
+                    && bucketsByDraftId.TryGetValue(draft.ParentBucketId, out var parent)
+                        ? parent.Id
+                        : null;
+                var created = store.AddBucket(noteProject, draft.Name, parentId, setActive: false);
+                bucketsByDraftId[draft.Id] = created;
+                if (draft.Id == result.SelectedBucket.Id)
+                {
+                    newProjectBucket = created;
+                }
+            }
         }
 
         var bucket = result.CreateNewProject
-            ? noteProject.Buckets.FirstOrDefault(item =>
+            ? newProjectBucket ?? noteProject.Buckets.FirstOrDefault(item =>
                 string.Equals(
                     item.Name,
                     result.SelectedBucketName,
                     StringComparison.OrdinalIgnoreCase))
                 ?? noteProject.Buckets.First()
             : result.SelectedBucket;
+
+        if (newProjectBucket is not null)
+        {
+            store.SetActiveBucket(noteProject, bucket.Id);
+        }
 
         if (isCut)
         {

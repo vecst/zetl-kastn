@@ -73,7 +73,10 @@ internal sealed record ZetlNoteCaptureResult(
     // The project the note should be filed into. Null falls back to the
     // request's project; the quick-note dialog sets it when the user redirects
     // the note to a different existing project.
-    ZetlProject? SelectedProject = null);
+    ZetlProject? SelectedProject = null,
+    // Inline additions in creation order; parent ids may reference default
+    // bucket names or an earlier draft bucket. Persist only on a committed save.
+    IReadOnlyList<ZetlBucket>? NewProjectBuckets = null);
 
 internal sealed record ZetlCompileRequest(
     bool Shifted,

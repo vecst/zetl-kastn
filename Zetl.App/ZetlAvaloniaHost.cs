@@ -782,7 +782,8 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
                     window.ProjectName,
                     window.SelectedBucketName,
                     window.SelectedBucket,
-                    window.SelectedProject));
+                    window.SelectedProject,
+                    window.NewProjectBuckets));
             if (window.Saved)
             {
                 TellTutorial(string.Equals(request.Source, "cut", StringComparison.OrdinalIgnoreCase)

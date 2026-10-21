@@ -192,6 +192,12 @@ them before reading anything: a tapped copy is skipped silently, and holding
 Hold `Ctrl+C` to review and route the copy before saving it. If nothing new
 was copied, the hold opens the Board instead.
 
+In the capture dialog, choose **+ New project…**, name the project, and use
+**New bucket** to create its destination before saving. **Inside** nests a new
+bucket under the selected one. New-project buckets and their selection survive
+switching to an existing project and back; they are created only when you save
+the note into the new project. The same flow works for held `Ctrl+X` quick notes.
+
 Zetl captures:
 
 - plain text

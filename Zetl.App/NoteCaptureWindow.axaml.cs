@@ -20,6 +20,8 @@ internal partial class NoteCaptureWindow : ZetlPopupWindow
     // The "+ New project…" sentinel at the end of the selector; choosing it
     // reveals the name box and files into a freshly created project.
     private ZetlProject? newProjectSentinel;
+    private readonly List<ZetlBucket> newProjectBuckets = [];
+    private ZetlBucket? newProjectSelectedBucket;
     private ZetlBucket? lastFullProjectBucket;
     private bool completionDecided;
     // The project the note will be filed into; follows the selector.
@@ -110,7 +112,14 @@ internal partial class NoteCaptureWindow : ZetlPopupWindow
 
         saveButton.Click += (_, _) => Commit(saved: true);
         cancelButton.Click += (_, _) => Commit(saved: false);
-        bucketBox.SelectionChanged += (_, _) => UpdateInlineBucketLabel();
+        bucketBox.SelectionChanged += (_, _) =>
+        {
+            if (IsNewProjectSelected && bucketBox.SelectedItem is BucketDisplayItem item)
+            {
+                newProjectSelectedBucket = item.Bucket;
+            }
+            UpdateInlineBucketLabel();
+        };
         inlineCreateButton.Click += (_, _) => CreateInlineBucket();
         inlineBucketNameBox.KeyDown += (_, e) =>
         {
@@ -153,6 +162,11 @@ internal partial class NoteCaptureWindow : ZetlPopupWindow
 
     public bool CreateNewProject => IsNewProjectSelected;
 
+    // New-project buckets remain local until the capture is saved.
+    public IReadOnlyList<ZetlBucket>? NewProjectBuckets => IsNewProjectSelected
+        ? newProjectBuckets
+        : null;
+
     public string ProjectName => IsNewProjectSelected
         ? newProjectNameBox.Text?.Trim() ?? ""
         : "";
@@ -164,9 +178,6 @@ internal partial class NoteCaptureWindow : ZetlPopupWindow
     private bool IsNewProjectSelected =>
         newProjectSentinel is not null
         && ReferenceEquals(projectBox.SelectedItem, newProjectSentinel);
-
-    // Buckets can be browsed/created only for a concrete (existing) project.
-    private bool CanEditBuckets => !IsNewProjectSelected;
 
     protected override bool IsDismissSuppressed => completionDecided;
 
@@ -220,11 +231,6 @@ internal partial class NoteCaptureWindow : ZetlPopupWindow
 
     private void CreateInlineBucket()
     {
-        if (!CanEditBuckets)
-        {
-            return;
-        }
-
         if (string.IsNullOrWhiteSpace(inlineBucketNameBox.Text))
         {
             inlineBucketNameBox.Focus();
@@ -232,10 +238,38 @@ internal partial class NoteCaptureWindow : ZetlPopupWindow
         }
 
         var selectedBucket = SelectedBucket;
-        var bucket = store.AddBucket(
-            selectedProject,
-            inlineBucketNameBox.Text,
-            inlineInsideCurrentBox.IsChecked == true ? selectedBucket.Id : null);
+        ZetlBucket bucket;
+        if (IsNewProjectSelected)
+        {
+            var name = inlineBucketNameBox.Text.Trim();
+            if (ZetlStateRules.IsDeletedBucketName(name))
+            {
+                inlineBucketNameBox.Focus();
+                return;
+            }
+            if (ZetlStateRules.IsScratchBucketName(name))
+            {
+                bucket = GetNewProjectBucketItems().Single(item =>
+                    ZetlStateRules.IsScratchBucket(item.Bucket)).Bucket;
+            }
+            else
+            {
+                bucket = new ZetlBucket
+                {
+                    Id = Guid.NewGuid().ToString("N"),
+                    Name = name,
+                    ParentBucketId = inlineInsideCurrentBox.IsChecked == true ? selectedBucket.Id : null
+                };
+                newProjectBuckets.Add(bucket);
+            }
+        }
+        else
+        {
+            bucket = store.AddBucket(
+                selectedProject,
+                inlineBucketNameBox.Text,
+                inlineInsideCurrentBox.IsChecked == true ? selectedBucket.Id : null);
+        }
         lastFullProjectBucket = bucket;
         RefreshBuckets(bucket);
         inlineBucketNameBox.Text = "";
@@ -264,16 +298,14 @@ internal partial class NoteCaptureWindow : ZetlPopupWindow
     {
         if (IsNewProjectSelected)
         {
-            newProjectNameBox.IsVisible = true;
             activateProjectButton.IsChecked = ShouldActivateProject();
-            RefreshBuckets(null);
+            RefreshBuckets(newProjectSelectedBucket);
             UpdateProjectModeControls();
             UpdateInlineBucketLabel();
             newProjectNameBox.Focus();
             return;
         }
 
-        newProjectNameBox.IsVisible = false;
         selectedProject = projectBox.SelectedItem as ZetlProject ?? project;
         activateProjectButton.IsChecked = ShouldActivateProject();
         lastFullProjectBucket = selectedProject.Buckets.FirstOrDefault(
@@ -298,13 +330,20 @@ internal partial class NoteCaptureWindow : ZetlPopupWindow
             : store.GetBucketDisplayItems(selectedProject);
         bucketBox.ItemsSource = items;
         bucketBox.SelectedItem = items.FirstOrDefault(item => item.Bucket.Id == selectedBucket?.Id)
+            ?? (IsNewProjectSelected ? items.FirstOrDefault(item =>
+                item.Bucket.Id == store.Defaults.ResolvedProjectBuckets.FirstOrDefault()?.Trim()) : null)
             ?? items.FirstOrDefault();
     }
 
     private void UpdateProjectModeControls()
     {
-        inlineBucketPanel.IsVisible = CanEditBuckets;
-        if (CanEditBuckets && bucketBox.SelectedItem is BucketDisplayItem item)
+        if (newProjectNameBox.IsVisible != IsNewProjectSelected)
+        {
+            // Keep room for the note editor when the project-name row appears.
+            Height += IsNewProjectSelected ? 40 : -40;
+            newProjectNameBox.IsVisible = IsNewProjectSelected;
+        }
+        if (!IsNewProjectSelected && bucketBox.SelectedItem is BucketDisplayItem item)
         {
             lastFullProjectBucket = item.Bucket;
         }
@@ -319,8 +358,10 @@ internal partial class NoteCaptureWindow : ZetlPopupWindow
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        return bucketNames
-            .Select(name => new BucketDisplayItem(new ZetlBucket { Id = name, Name = name }, name))
-            .ToList();
+        return store.GetBucketDisplayItems(new ZetlProject
+        {
+            Buckets = bucketNames.Select(name => new ZetlBucket { Id = name, Name = name })
+                .Concat(newProjectBuckets).ToList()
+        });
     }
 }
