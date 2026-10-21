@@ -111,21 +111,23 @@ outside this first batch. Evaluate link-prompt reuse separately only if useful.
 
 ### CR-05 — Mutation completion tails
 
-**Status:** Ready for evaluation; next cleanup task. **Depends on:** CR-01 through CR-03 evaluations (complete).
+**Status:** Evaluated and rejected; existing tails retained. **Depends on:** CR-01 through CR-03 evaluations (complete).
 
-- [ ] Compare snapshot mapping, publication and success responses; group only
+- [x] Compare snapshot mapping, publication and success responses; group only
   tails with identical payload, event kind, revision and snapshot location.
-- [ ] Keep source-conflict versus destination-success behavior for move,
+- [x] Keep source-conflict versus destination-success behavior for move,
   soft-delete behavior for slips, and payload-free deletion responses distinct.
-- [ ] Retain a narrow typed completion helper only with net savings and tests
-  proving one event on success, none on failure and correct acknowledgements.
+- [x] Evaluate whether typed completion helpers are worth retaining; require
+  net savings and tests proving one event on success, none on failure and correct
+  acknowledgements for any implementation. Prototypes were rejected; no helper
+  was retained.
 
 **Exit:** Implement a proven matching subset, or record that existing helpers
 already provide the useful common behavior. No callback-driven mutation engine.
 
 ### CR-06 — Control-pipe listener lifetime
 
-**Status:** Evaluate later; higher lifecycle risk. **Depends on:** Nothing;
+**Status:** Ready for evaluation; next cleanup task, with higher lifecycle risk. **Depends on:** Nothing;
 scheduled after the first pass.
 
 Scope: [`ZetlControlServer`](../Zetl.Core/ZetlControlChannel.cs) and
@@ -340,8 +342,7 @@ Checkpoint: `12136cc` — `Consolidate project metadata mutation target checks`.
 
 ### CR-04 — Implemented October 20, 2026
 
-Checkpoint: the commit containing this entry, titled
-`Share validated name prompt input wiring`.
+Checkpoint: `4bfb7a9` — `Share validated name prompt input wiring`.
 
 - `ValidatedNameInput` privately owns the text/validation controls, trimmed-name
   validation, error focus/selection and initial focus wiring for the two matching
@@ -394,6 +395,30 @@ and **705 test-source lines**, counted separately from production savings.
 Documentation growth is also separate. These are source-size results; no
 runtime speed or memory improvement is asserted for these four batches.
 
-Continue with **CR-05** for conditional completion-tail evaluation. VF-01 remains
+### CR-05 — Evaluated and rejected October 20, 2026
+
+Checkpoint: the commit containing this entry, titled
+`Record mutation completion tail evaluation`.
+
+- Classified all 26 handler outcomes and produced six source-count prototypes.
+  Detailed groups, counts, behavior boundaries and the decision are in the
+  [completion-tail review](mutation-completion-tail-review.md).
+- Three Updated-only typed helpers together would leave the service size
+  unchanged. Three Created/Updated variants would save five lines. Keeping just
+  the project/slip Created/Updated variants saves eight lines but adds two
+  completion methods, without making the already explicit three-line sequence
+  clearer enough to retain.
+- Existing snapshot/response/publication helpers already own the useful shared
+  mechanics. The explicit tails retain map-before-publish-before-response order,
+  move/delete snapshot locations, event kinds and deletion acknowledgements.
+- No production or test source changed. Production remains **248 files /
+  56,520 lines**; cumulative worklist reduction remains **152 lines**.
+  Prototypes are ignored `.cs.txt` artifacts and were not compiled or tested.
+- Documentation references and whitespace were checked. Application tests/build
+  were not rerun; the unchanged CR-04 baseline passed its Release build and
+  **1,822 passed / 23 skipped / 0 failed** full suite.
+
+This closes the CR-05 evaluation without claiming a reduction or performance
+change. Continue with **CR-06** for control-pipe lifetime evaluation. VF-01 remains
 an open, separate investigation; passing subsequent suites alone does not
 resolve it.

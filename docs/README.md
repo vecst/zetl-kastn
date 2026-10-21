@@ -62,6 +62,8 @@ Ideas not yet committed to any roadmap are collected in [`ideas.md`](ideas.md).
 
 - [`code-reduction-pattern-audit.md`](code-reduction-pattern-audit.md) — cross-project
   repetition, behavior boundaries and ranked experiments for reducing total source
+- [`mutation-completion-tail-review.md`](mutation-completion-tail-review.md) — CR-05
+  prototype counts and the decision to retain explicit completion sequences
 - [`zetl-app-cleanup-audit.md`](zetl-app-cleanup-audit.md) — Zetl.App file map,
   functional owners, helper reuse and source/runtime reduction candidates
 - [`kastn-mainwindow-audit.md`](kastn-mainwindow-audit.md) — MainWindow ownership
