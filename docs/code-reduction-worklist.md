@@ -35,20 +35,20 @@ remain in the [main roadmap](kastn-roadmap.md) and
 
 ### CR-01 — Slip target lookup and revision checks
 
-**Status:** Ready; next task. **Depends on:** Nothing.
+**Status:** Implemented; validation recorded below. **Depends on:** Nothing.
 
 Scope: `UpdateSlip`, `SetSlipPicture`, `RemoveSlipPicture`, `MoveSlip`,
 `ReorderSlip` and `DeleteSlip` in
 [`ZetlProjectService`](../Zetl.Core/ZetlProjectService.cs).
 
-- [ ] Review existing service/contract coverage and add missing cases for
+- [x] Review existing service/contract coverage and add missing cases for
   missing target plus malformed payload, stale revision plus malformed payload,
   required revision validation and duplicate command acknowledgements.
-- [ ] Introduce a private typed lookup/revision helper for these six handlers;
+- [x] Introduce a private typed lookup/revision helper for these six handlers;
   keep payload conversion, domain validation and mutation explicit.
-- [ ] Preserve the current conflict snapshot, target identity and revision scope,
+- [x] Preserve the current conflict snapshot, target identity and revision scope,
   and keep `AddSlip` and read handlers outside the helper.
-- [ ] Run service and contract tests, inspect event/failure behavior, and record
+- [x] Run service and contract tests, inspect event/failure behavior, and record
   helper-plus-caller line counts before committing the result.
 
 **Done when:** All six handlers use the same opening policy with unchanged
@@ -57,7 +57,7 @@ net source reduction. Do not combine mutation completion tails in this batch.
 
 ### CR-02 — Bucket target lookup and revision checks
 
-**Status:** Pending. **Depends on:** CR-01 evaluation.
+**Status:** Ready; next task. **Depends on:** CR-01 evaluation (complete).
 
 Scope: `UpdateBucket`, `SetBucketHeading`, `DeleteBucket` and `ReorderBucket`.
 
@@ -218,5 +218,37 @@ suite, reconcile the source counts and update this record. Repeat broad checks
 after later production changes when they justify it; documentation-only changes
 need reference and whitespace checks rather than an application test run.
 
-No implementation items have been completed yet. The worklist itself changes
-documentation only. Start with **CR-01**.
+### CR-01 — Implemented October 20, 2026
+
+Checkpoint: the commit containing this entry, titled
+`Consolidate slip mutation target checks`.
+
+- `CheckSlipMutationTarget` privately combines the existing slip lookup,
+  not-found response and revision check. All six callers retain their payload,
+  domain validation, store mutation, publication and success-response code.
+  The helper passes a value tuple; it adds no delegates or callback framework.
+- Service source: **1,451 -> 1,404 lines**, including the helper; net **-47**.
+  Total production source: **56,672 -> 56,625**, still 248 files. Cumulative
+  worklist reduction: **47 lines**. Test source grows by 158 lines separately.
+- Eighteen new characterization cases passed against the original service
+  before extraction. Across the six commands they cover lookup/revision/payload
+  precedence, required/invalid revisions, full current conflict snapshots,
+  successful destination snapshots, cached retries and publication counts.
+- Characterization exposed an incorrect initial test assumption: `DeleteSlip`
+  persists the Deleted bucket before moving the slip, advancing the project
+  sequence twice while publishing one detailed event. The test now records that
+  existing behavior; production deletion semantics were not changed.
+- Post-refactor service/contract checks: **77 passed / 0 failed**. Raw results
+  live under ignored `artifacts/test-results/cr01/`, including the original
+  failed characterization and corrected baseline run.
+- Solution Release build passed. Full Release suite: **1,772 passed /
+  23 skipped / 0 failed** in `cr01-full-release.trx`. The existing
+  `LinuxClipboardTests.cs` xUnit1031 warning appeared during test compilation;
+  the refactor introduced no new warning. Documentation links and whitespace
+  checks passed.
+- No runtime speedup is claimed. No new platform behavior or protocol was
+  introduced; native desktop smoke checks were not performed for this private
+  service extraction.
+
+Continue with **CR-02**. The end-of-first-pass gate remains open until CR-01
+through CR-04 are evaluated; each batch records its own validation.

@@ -123,7 +123,9 @@ This is a second experiment, after the opening checks are understood:
 - `MoveSlip` conflicts against the source record but returns a snapshot in the
   destination bucket.
 - `DeleteSlip` moves into the Deleted bucket and publishes an update; it is
-  not a hard deletion.
+  not a hard deletion. CR-01 characterization subsequently confirmed that
+  persisting the Deleted bucket and then moving the slip advances the project
+  sequence twice, while still publishing one detailed event.
 - `DeleteProject` retains its final change sequence before deletion and returns
   success without the same snapshot payload as an update.
 - `DeleteBucket` also has a different response shape. Created records publish

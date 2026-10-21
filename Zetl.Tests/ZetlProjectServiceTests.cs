@@ -61,6 +61,164 @@ public class ZetlProjectServiceTests
         AssertEqual("newer", note.Text, "A stale edit must not overwrite the slip.");
     }
 
+    public static TheoryData<ZetlCommandKind> SlipMutationKinds => new()
+    {
+        ZetlCommandKind.UpdateSlip,
+        ZetlCommandKind.SetSlipPicture,
+        ZetlCommandKind.RemoveSlipPicture,
+        ZetlCommandKind.MoveSlip,
+        ZetlCommandKind.ReorderSlip,
+        ZetlCommandKind.DeleteSlip
+    };
+
+    [Theory]
+    [MemberData(nameof(SlipMutationKinds))]
+    public void SlipMutationChecksTargetBeforeRevisionAndPayload(ZetlCommandKind kind)
+    {
+        using var temp = new TempStateDirectory();
+        var store = CreateStoreWithProject(temp, out var project, out var bucket);
+        var note = store.AddSlip(bucket, "current text", "copy");
+        store.UpdateSlip(note, "newer text", title: "current title");
+        var service = new ZetlProjectService(store);
+        var events = new List<ZetlProjectChangedEvent>();
+        service.ProjectChanged += (_, change) => events.Add(change);
+        var before = ZetlProtocolJson.ToElement(ZetlProjectSnapshotMapper.ToSnapshot(project)).GetRawText();
+        var command = ZetlCommandEnvelope.Create(
+            "missing-project", kind, "not a command object", "missing-project", note.Id, note.Revision + 1);
+
+        var missingProject = service.Execute(command);
+        var missingSlip = service.Execute(command with
+        {
+            CommandId = "missing-slip", ProjectId = project.Id, TargetId = "missing-slip"
+        });
+        var stale = service.Execute(command with
+        {
+            CommandId = "stale-slip", ProjectId = project.Id
+        });
+
+        foreach (var response in new[] { missingProject, missingSlip })
+        {
+            Assert.Equal(ZetlResponseStatus.NotFound, response.Status);
+            Assert.Equal("slip_not_found", response.Error?.Code);
+            Assert.Null(response.Conflict);
+        }
+        Assert.Equal(ZetlResponseStatus.Conflict, stale.Status);
+        Assert.Equal(project.Id, stale.ProjectId);
+        Assert.Equal(project.ChangeSequence, stale.ProjectChangeSequence);
+        Assert.Null(stale.Error);
+        var conflict = Assert.IsType<ZetlConflict>(stale.Conflict);
+        Assert.Equal(ZetlEntityKind.Slip, conflict.TargetKind);
+        Assert.Equal(note.Id, conflict.TargetId);
+        Assert.Equal(note.Revision + 1, conflict.ExpectedRevision);
+        Assert.Equal(note.Revision, conflict.ActualRevision);
+        Assert.Equal(
+            ZetlProtocolJson.ToElement(ZetlProjectSnapshotMapper.ToSnapshot(bucket, note)).GetRawText(),
+            conflict.Current.GetRawText());
+
+        if (ZetlContractRules.RequiresPayload(kind))
+        {
+            var malformed = service.Execute(command with
+            {
+                CommandId = "malformed-payload", ProjectId = project.Id,
+                ExpectedTargetRevision = note.Revision
+            });
+            Assert.Equal(ZetlResponseStatus.ValidationError, malformed.Status);
+            Assert.Equal("payload_invalid", malformed.Error?.Code);
+        }
+        Assert.Empty(events);
+        Assert.Equal(before, ZetlProtocolJson.ToElement(ZetlProjectSnapshotMapper.ToSnapshot(project)).GetRawText());
+    }
+
+    [Theory]
+    [MemberData(nameof(SlipMutationKinds))]
+    public void SlipMutationValidatesRevisionBeforeMissingTargetAndPayload(ZetlCommandKind kind)
+    {
+        using var temp = new TempStateDirectory();
+        var store = CreateStoreWithProject(temp, out var project, out _);
+        var service = new ZetlProjectService(store);
+        var events = new List<ZetlProjectChangedEvent>();
+        service.ProjectChanged += (_, change) => events.Add(change);
+        foreach (var revision in new long?[] { null, 0, -1 })
+        {
+            var response = service.Execute(new ZetlCommandEnvelope
+            {
+                CommandId = $"invalid-revision-{revision}", Kind = kind,
+                ProjectId = project.Id, TargetId = "missing-slip", ExpectedTargetRevision = revision
+            });
+            Assert.Equal(ZetlResponseStatus.ValidationError, response.Status);
+            Assert.Equal(revision is null ? "expected_revision_required" : "expected_revision_invalid", response.Error?.Code);
+        }
+        if (ZetlContractRules.RequiresPayload(kind))
+        {
+            var response = service.Execute(new ZetlCommandEnvelope
+            {
+                CommandId = "missing-payload", Kind = kind, ProjectId = project.Id,
+                TargetId = "missing-slip", ExpectedTargetRevision = 1
+            });
+            Assert.Equal(ZetlResponseStatus.ValidationError, response.Status);
+            Assert.Equal("payload_required", response.Error?.Code);
+        }
+        Assert.Empty(events);
+    }
+
+    [Theory]
+    [MemberData(nameof(SlipMutationKinds))]
+    public void SlipMutationRetryReturnsOriginalSuccessBeforeValidation(ZetlCommandKind kind)
+    {
+        using var temp = new TempStateDirectory();
+        var store = CreateStoreWithProject(temp, out var project, out var bucket);
+        var note = store.AddSlip(bucket, "original text", "copy");
+        store.AddSlip(bucket, "reorder anchor", "copy");
+        store.SetSlipImage(project, note, new ZetlClipboardImage(FakePngBytes(1), 3, 2));
+        var destination = store.AddBucket(project, "Destination");
+        var revision = note.Revision;
+        var sequence = project.ChangeSequence;
+        object payload = kind switch
+        {
+            ZetlCommandKind.UpdateSlip => new UpdateSlipCommand { Text = "edited text" },
+            ZetlCommandKind.SetSlipPicture => new SetSlipPictureCommand { Bytes = FakePngBytes(2), Width = 5, Height = 4 },
+            ZetlCommandKind.RemoveSlipPicture => new RemoveSlipPictureCommand(),
+            ZetlCommandKind.MoveSlip => new MoveSlipCommand { DestinationBucketId = destination.Id },
+            ZetlCommandKind.ReorderSlip => new ReorderSlipCommand { BeforeSlipId = null },
+            ZetlCommandKind.DeleteSlip => new DeleteSlipCommand(),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+        var command = ZetlCommandEnvelope.Create("mutate-once", kind, payload, project.Id, note.Id, revision);
+        var service = new ZetlProjectService(store);
+        var events = new List<ZetlProjectChangedEvent>();
+        service.ProjectChanged += (_, change) => events.Add(change);
+
+        var first = service.Execute(command);
+        var retry = service.Execute(command with
+        {
+            ProtocolVersion = -1, ProjectId = "missing-project", TargetId = "missing-slip",
+            ExpectedTargetRevision = null, Payload = ZetlProtocolJson.ToElement("invalid payload")
+        });
+
+        Assert.Equal(ZetlResponseStatus.Success, first.Status);
+        Assert.Same(first, retry);
+        Assert.Equal(revision + 1, note.Revision);
+        // Delete persists the Deleted bucket before moving the slip, but still publishes one event.
+        Assert.Equal(sequence + (kind == ZetlCommandKind.DeleteSlip ? 2 : 1), project.ChangeSequence);
+        Assert.Equal(project.ChangeSequence, first.ProjectChangeSequence);
+        var expectedBucket = kind switch
+        {
+            ZetlCommandKind.MoveSlip => destination,
+            ZetlCommandKind.DeleteSlip => project.Buckets.Single(ZetlStateRules.IsDeletedBucket),
+            _ => bucket
+        };
+        Assert.Contains(note, expectedBucket.Slips);
+        Assert.Equal(
+            ZetlProtocolJson.ToElement(ZetlProjectSnapshotMapper.ToSnapshot(expectedBucket, note)).GetRawText(),
+            first.Payload?.GetRawText());
+        var change = Assert.Single(events);
+        Assert.Equal(ZetlChangeKind.Updated, change.ChangeKind);
+        Assert.Equal(ZetlEntityKind.Slip, change.EntityKind);
+        Assert.Equal(note.Id, change.EntityId);
+        Assert.Equal(note.Revision, change.EntityRevision);
+        Assert.Equal(first.ProjectChangeSequence, change.ProjectChangeSequence);
+    }
+
     [Fact] public void UnrelatedCaptureDoesNotConflictWithRename()
     {
         using var temp = new TempStateDirectory();

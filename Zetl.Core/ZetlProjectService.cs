@@ -917,24 +917,13 @@ internal sealed class ZetlProjectService
 
     private ZetlResponseEnvelope UpdateSlip(ZetlCommandEnvelope command)
     {
-        var found = FindNote(command.ProjectId!, command.TargetId!);
-        if (found is null)
+        var error = CheckSlipMutationTarget(command, out var target);
+        if (error is not null)
         {
-            return NotFound(command, ZetlEntityKind.Slip, command.TargetId!);
+            return error;
         }
 
-        var (project, bucket, note) = found.Value;
-        var conflict = CheckRevision(
-            command,
-            ZetlEntityKind.Slip,
-            note.Id,
-            note.Revision,
-            ZetlProjectSnapshotMapper.ToSnapshot(bucket, note));
-        if (conflict is not null)
-        {
-            return conflict;
-        }
-
+        var (project, bucket, note) = target;
         var payload = Payload<UpdateSlipCommand>(command);
         var title = payload.Title ?? note.Title;
         if (payload.Type is ZetlSlipType.Picture && note.Image is null)
@@ -978,24 +967,13 @@ internal sealed class ZetlProjectService
 
     private ZetlResponseEnvelope SetSlipPicture(ZetlCommandEnvelope command)
     {
-        var found = FindNote(command.ProjectId!, command.TargetId!);
-        if (found is null)
+        var error = CheckSlipMutationTarget(command, out var target);
+        if (error is not null)
         {
-            return NotFound(command, ZetlEntityKind.Slip, command.TargetId!);
+            return error;
         }
 
-        var (project, bucket, note) = found.Value;
-        var conflict = CheckRevision(
-            command,
-            ZetlEntityKind.Slip,
-            note.Id,
-            note.Revision,
-            ZetlProjectSnapshotMapper.ToSnapshot(bucket, note));
-        if (conflict is not null)
-        {
-            return conflict;
-        }
-
+        var (project, bucket, note) = target;
         var payload = Payload<SetSlipPictureCommand>(command);
         if (payload.Bytes.Length == 0 || payload.Width <= 0 || payload.Height <= 0)
         {
@@ -1032,24 +1010,13 @@ internal sealed class ZetlProjectService
 
     private ZetlResponseEnvelope RemoveSlipPicture(ZetlCommandEnvelope command)
     {
-        var found = FindNote(command.ProjectId!, command.TargetId!);
-        if (found is null)
+        var error = CheckSlipMutationTarget(command, out var target);
+        if (error is not null)
         {
-            return NotFound(command, ZetlEntityKind.Slip, command.TargetId!);
+            return error;
         }
 
-        var (project, bucket, note) = found.Value;
-        var conflict = CheckRevision(
-            command,
-            ZetlEntityKind.Slip,
-            note.Id,
-            note.Revision,
-            ZetlProjectSnapshotMapper.ToSnapshot(bucket, note));
-        if (conflict is not null)
-        {
-            return conflict;
-        }
-
+        var (project, bucket, note) = target;
         if (note.Image is null)
         {
             return ValidationError(
@@ -1074,24 +1041,13 @@ internal sealed class ZetlProjectService
 
     private ZetlResponseEnvelope MoveSlip(ZetlCommandEnvelope command)
     {
-        var found = FindNote(command.ProjectId!, command.TargetId!);
-        if (found is null)
+        var error = CheckSlipMutationTarget(command, out var target);
+        if (error is not null)
         {
-            return NotFound(command, ZetlEntityKind.Slip, command.TargetId!);
+            return error;
         }
 
-        var (project, source, note) = found.Value;
-        var conflict = CheckRevision(
-            command,
-            ZetlEntityKind.Slip,
-            note.Id,
-            note.Revision,
-            ZetlProjectSnapshotMapper.ToSnapshot(source, note));
-        if (conflict is not null)
-        {
-            return conflict;
-        }
-
+        var (project, _, note) = target;
         var payload = Payload<MoveSlipCommand>(command);
         var destination = project.Buckets.FirstOrDefault(bucket =>
             bucket.Id == payload.DestinationBucketId);
@@ -1115,24 +1071,13 @@ internal sealed class ZetlProjectService
 
     private ZetlResponseEnvelope ReorderSlip(ZetlCommandEnvelope command)
     {
-        var found = FindNote(command.ProjectId!, command.TargetId!);
-        if (found is null)
+        var error = CheckSlipMutationTarget(command, out var target);
+        if (error is not null)
         {
-            return NotFound(command, ZetlEntityKind.Slip, command.TargetId!);
+            return error;
         }
 
-        var (project, bucket, note) = found.Value;
-        var conflict = CheckRevision(
-            command,
-            ZetlEntityKind.Slip,
-            note.Id,
-            note.Revision,
-            ZetlProjectSnapshotMapper.ToSnapshot(bucket, note));
-        if (conflict is not null)
-        {
-            return conflict;
-        }
-
+        var (project, bucket, note) = target;
         var payload = Payload<ReorderSlipCommand>(command);
         if (payload.BeforeSlipId is not null
             && bucket.Slips.All(item => item.Id != payload.BeforeSlipId))
@@ -1158,24 +1103,13 @@ internal sealed class ZetlProjectService
 
     private ZetlResponseEnvelope DeleteSlip(ZetlCommandEnvelope command)
     {
-        var found = FindNote(command.ProjectId!, command.TargetId!);
-        if (found is null)
+        var error = CheckSlipMutationTarget(command, out var target);
+        if (error is not null)
         {
-            return NotFound(command, ZetlEntityKind.Slip, command.TargetId!);
+            return error;
         }
 
-        var (project, bucket, note) = found.Value;
-        var conflict = CheckRevision(
-            command,
-            ZetlEntityKind.Slip,
-            note.Id,
-            note.Revision,
-            ZetlProjectSnapshotMapper.ToSnapshot(bucket, note));
-        if (conflict is not null)
-        {
-            return conflict;
-        }
-
+        var (project, bucket, note) = target;
         if (ZetlStateRules.IsDeletedBucket(bucket))
         {
             return ValidationError(
@@ -1221,6 +1155,25 @@ internal sealed class ZetlProjectService
             settings.DefaultTsvRowLength,
             settings.ReplayReviewBucketId,
             renderKind);
+    }
+
+    private ZetlResponseEnvelope? CheckSlipMutationTarget(
+        ZetlCommandEnvelope command,
+        out (ZetlProject Project, ZetlBucket Bucket, ZetlSlip Slip) target)
+    {
+        var found = FindNote(command.ProjectId!, command.TargetId!);
+        target = found.GetValueOrDefault();
+        if (found is null)
+        {
+            return NotFound(command, ZetlEntityKind.Slip, command.TargetId!);
+        }
+
+        return CheckRevision(
+            command,
+            ZetlEntityKind.Slip,
+            target.Slip.Id,
+            target.Slip.Revision,
+            ZetlProjectSnapshotMapper.ToSnapshot(target.Bucket, target.Slip));
     }
 
     private ZetlResponseEnvelope? CheckRevision<T>(
