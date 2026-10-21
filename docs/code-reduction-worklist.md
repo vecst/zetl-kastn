@@ -165,15 +165,16 @@ binding layer outweighs the repeated assignments. Do not auto-copy all settings.
 
 ### CR-08 — Catalog cancellation checks
 
-**Status:** Ready for evaluation; next cleanup task. **Depends on:** Nothing; small opportunity.
+**Status:** Evaluated and rejected; existing cancellation paths retained.
+**Depends on:** Nothing; small opportunity.
 
-- [ ] Compare only template/creation cancellation in
+- [x] Compare only template/creation cancellation in
   [`MainWindow.Templates`](../Kastn.App/MainWindow.Templates.cs) and
   [`MainWindow.CreationTypes`](../Kastn.App/MainWindow.CreationTypes.cs).
-- [ ] Preserve capture-before-confirmation and the post-await lifetime, session,
+- [x] Preserve capture-before-confirmation and the post-await lifetime, session,
   workflow and fingerprint checks. Exercise typing, replacement and closure
   during confirmation through existing catalog UI tests or missing regressions.
-- [ ] Count any delegates/predicates needed by a helper; keep it only if smaller
+- [x] Count any delegates/predicates needed by a helper; keep it only if smaller
   and clearer. Preserve existing session, presenter and view-migration owners.
 
 **Exit:** A narrow shared cancellation policy or documented rejection; no generic
@@ -181,7 +182,7 @@ catalog editor superclass and no partial document copies.
 
 ### CR-09 — Exact bucket-settings conversion
 
-**Status:** Evaluate later. **Depends on:** Nothing; small opportunity.
+**Status:** Ready for evaluation; next cleanup task. **Depends on:** Nothing; small opportunity.
 
 - [ ] Compare the six-field domain-to-contract copies in
   [`ZetlTemplate`](../Zetl.Core/ZetlTemplate.cs) and
@@ -458,7 +459,7 @@ Checkpoint: `3bfa98b` — `Share control pipe listener ownership`.
 
 ### CR-07 — Implemented palette subset October 20, 2026
 
-Checkpoint subject: `Consolidate theme palette field bindings`.
+Checkpoint: `e2f5aa1` — `Consolidate theme palette field bindings`.
 
 - The settings window now pairs each of the nine palette properties with its
   textbox, swatch and typed read/write accessors. One local table drives event
@@ -504,6 +505,60 @@ Checkpoint subject: `Consolidate theme palette field bindings`.
   actual controls and theme persistence/session behavior. No platform-specific
   code or XAML changed.
 
-Continue with **CR-08** for catalog cancellation evaluation. VF-01 remains an
-open, separate investigation; passing subsequent suites alone does not resolve
-it.
+### CR-08 — Evaluated and rejected October 20, 2026
+
+Checkpoint subject: `Record catalog cancellation evaluation`.
+
+- Both callers already express the same cancellation policy in ten lines:
+  capture the current session and controls, fingerprint the captured document,
+  confirm only if dirty, then close only if the lifetime is active, the session
+  is still the same, capture succeeds and its fingerprint has not changed.
+  The template and creation presenters retain their distinct capture behavior.
+- Counted three full-source prototypes against `e2f5aa1`, including every helper,
+  caller, interface declaration and presenter change, with normal method
+  separation. Counts cover the same six files: `MainWindow.Templates.cs`,
+  `MainWindow.CreationTypes.cs`, `MainWindow.NativeActions.cs`,
+  `KastnCatalogEditorSession.cs`, `KastnTemplateEditorPresenter.cs` and
+  `KastnCreationEditorPresenter.cs`.
+
+  | Prototype | Combined before | After | Net | Decision |
+  | --- | ---: | ---: | ---: | --- |
+  | Window helper with state/capture/close callbacks | 774 | 770 | -4 | Rejected: little savings for three added callbacks |
+  | Session-owned discard check | 774 | 777 | +3 | Rejected: larger and adds UI-state callbacks to session policy |
+  | Presenter interface and window helper | 774 | 777 | +3 | Rejected: larger and couples presenters for two short callers |
+
+- The first option removes eight lines per caller but adds a twelve-line helper,
+  including its separator. It is feasible, but passing session lookup, capture
+  and closing through three callbacks makes the existing short policy less
+  direct for only four lines saved. No production abstraction was retained.
+- Preserve short-circuit order: check lifetime and session identity before
+  recapturing. Template capture commits buffered bucket edits before cloning;
+  eager capture inside a combined tuple callback can touch a replacement draft
+  before discovering that its session changed. Fingerprints stay based on full
+  documents, including unknown fields; no partial-copy optimization was tried.
+- `CaptureNativeAction` is broader than these cancellation paths: it additionally
+  checks navigation, landing choices and other editors. Reusing it would add
+  cancellation constraints. View cancellation also retains its own session and
+  draft policy. Existing native deletion, view migration, persistence and
+  presenter owners remain unchanged.
+- Existing Release checks passed **25 cases / 0 failed**: six session cases and
+  nineteen UI cases covering declined/clean/confirmed cancellation, buffered edits,
+  later typing, bucket/view changes, reopening, switching editors and retirement.
+  Confirmation is injected in these headless tests; no native-dialog or desktop
+  smoke pass is claimed. Results are in ignored
+  `artifacts/test-results/cr08/cr08-catalog-baseline.trx`.
+- Full candidate sources, a counting script and `source-counts.json` are retained
+  under ignored `artifacts/analysis/cr08-catalog-cancellation/`. These are source
+  count experiments, **not compiled or tested implementations**; the 25 checks
+  exercised the unchanged production implementation.
+- No production or test source changed. Production remains **249 files /
+  56,472 lines**, with a cumulative worklist reduction of **200 lines**. The
+  unchanged CR-07 baseline passed its Release build and full suite of **1,846
+  passed / 23 skipped / 0 failed**. Broad checks were not repeated for this
+  documentation-only result. Documentation references and whitespace were
+  checked; no runtime or allocation improvement is claimed.
+
+Revisit if more callers need the exact same discard policy or a concrete
+correctness requirement calls for one owner. Continue with **CR-09** for exact
+bucket-settings conversion. VF-01 remains an open, separate investigation;
+passing subsequent suites alone does not resolve it.
