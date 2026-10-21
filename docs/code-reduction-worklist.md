@@ -127,22 +127,22 @@ already provide the useful common behavior. No callback-driven mutation engine.
 
 ### CR-06 — Control-pipe listener lifetime
 
-**Status:** Ready for evaluation; next cleanup task, with higher lifecycle risk. **Depends on:** Nothing;
+**Status:** Implemented; validation recorded below. **Depends on:** Nothing;
 scheduled after the first pass.
 
 Scope: [`ZetlControlServer`](../Zetl.Core/ZetlControlChannel.cs) and
 [`KastnControlServer`](../Kastn.App/KastnActivation.cs).
 
-- [ ] Characterize sequential clients, disconnect during accept/read,
+- [x] Characterize sequential clients, disconnect during accept/read,
   cancellation, listener continuity and fault propagation alongside existing
   shutdown consent/reply-loss tests.
-- [ ] Prototype shared listener ownership in Core while retaining separate
+- [x] Prototype shared listener ownership in Core while retaining separate
   connection handlers, pipe direction, line acceptance and exception policy.
-- [ ] Preserve replacement-listener-before-disposal ordering and Kastn's
+- [x] Preserve replacement-listener-before-disposal ordering and Kastn's
   decision, flushed reply, confirmation/abandonment sequence.
-- [ ] Run lifecycle/application-lifetime tests and real-pipe checks. Verify
+- [x] Run lifecycle/application-lifetime tests and real-pipe checks. Verify
   supported Unix listener behavior before claiming cross-platform completion.
-- [ ] Compare both servers plus the owner; discard if protocol policy becomes
+- [x] Compare both servers plus the owner; discard if protocol policy becomes
   harder to follow or total code grows.
 
 **Exit:** Smaller transport ownership with unchanged protocols, or a documented
@@ -150,7 +150,7 @@ rejection. Framed project IPC and new framing/size-limit behavior are out of sco
 
 ### CR-07 — Typed theme field bindings
 
-**Status:** Evaluate later. **Depends on:** Nothing; lower priority.
+**Status:** Ready for evaluation; next cleanup task. **Depends on:** Nothing; lower priority.
 
 - [ ] Trial a local typed table for the nine palette and six numeric fields in
   [`ZetlSettingsWindow`](../Zetl.App/ZetlSettingsWindow.axaml.cs).
@@ -397,8 +397,7 @@ runtime speed or memory improvement is asserted for these four batches.
 
 ### CR-05 — Evaluated and rejected October 20, 2026
 
-Checkpoint: the commit containing this entry, titled
-`Record mutation completion tail evaluation`.
+Checkpoint: `348cfa9` — `Record mutation completion tail evaluation`.
 
 - Classified all 26 handler outcomes and produced six source-count prototypes.
   Detailed groups, counts, behavior boundaries and the decision are in the
@@ -419,6 +418,40 @@ Checkpoint: the commit containing this entry, titled
   **1,822 passed / 23 skipped / 0 failed** full suite.
 
 This closes the CR-05 evaluation without claiming a reduction or performance
-change. Continue with **CR-06** for control-pipe lifetime evaluation. VF-01 remains
+change.
+
+### CR-06 — Implemented October 20, 2026
+
+Checkpoint: the commit containing this entry, titled
+`Share control pipe listener ownership`.
+
+- An internal Core listener now owns start/cancel/accept/replacement/disposal for
+  both hosts. Each host retains protocol parsing, request limits and failure
+  policy. Kastn's shutdown decision/reply/confirmation/abandonment code is
+  unchanged. See the [control-pipe cleanup record](control-pipe-lifetime-cleanup.md)
+  for the behavior boundaries, source table and platform evidence.
+- Combined production source: **351 -> 311 lines**, including the new 87-line
+  owner; net **-40**. Production is **249 files / 56,480 lines**. Cumulative
+  worklist reduction: **192 lines**. New permanent test source is 193 lines,
+  counted separately.
+- Twelve new real-pipe cases passed against the original hosts alongside six
+  application-lifetime cases before extraction, after correcting the first
+  draft's Windows connect-timing assumption. After extraction the Windows
+  pipe/lifecycle/application-lifetime run passed **48 cases / 0 failed**.
+- Original and extracted source-linked runners each passed **14 Unix cases**
+  under AlmaLinux 10.1 WSL, including the 12 permanent cases and two shutdown
+  consent/reply checks. An isolated deliberate listener-gap variant failed the
+  queued-request case as expected. The actual sources passed again; no fault
+  was injected into the production project.
+- Windows TRX and Unix logs are retained under ignored
+  `artifacts/test-results/cr06/`; the temporary Unix runner and negative-control
+  copy are ignored analysis artifacts. This verifies Linux pipe behavior, not
+  the full Linux app or desktop. No runtime/allocation improvement is claimed.
+- Solution Release build passed. Full Release suite: **1,834 passed /
+  23 skipped / 0 failed** in `cr06-full-release.trx`. The existing
+  LinuxClipboardTests xUnit1031 warning remains; no new warning was introduced.
+  Documentation reference and whitespace checks passed.
+
+Continue with **CR-07** for typed theme-field binding evaluation. VF-01 remains
 an open, separate investigation; passing subsequent suites alone does not
 resolve it.

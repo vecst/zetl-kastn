@@ -50,95 +50,39 @@ internal static class ZetlControlChannel
 /// </summary>
 internal sealed class ZetlControlServer : IAsyncDisposable
 {
-    private readonly string pipeName;
     private readonly Action<string> onRequest;
-    private readonly Action<string>? log;
-    private readonly CancellationTokenSource cancellation = new();
-    private Task? acceptLoop;
+    private readonly ZetlControlPipeListener listener;
 
     public ZetlControlServer(Action<string> onRequest, Action<string>? log = null, string? pipeName = null)
     {
         this.onRequest = onRequest;
-        this.log = log;
-        this.pipeName = pipeName ?? ZetlControlChannel.GetDefaultPipeName();
+        listener = new(
+            pipeName ?? ZetlControlChannel.GetDefaultPipeName(),
+            PipeDirection.In,
+            ServeAsync,
+            ex => log?.Invoke($"Zetl control pipe stopped: {ex.Message}"));
     }
 
-    public void Start() => acceptLoop ??= Task.Run(() => AcceptLoopAsync(cancellation.Token));
+    public void Start() => listener.Start();
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync() => listener.DisposeAsync();
+
+    private async Task<bool> ServeAsync(PipeStream pipe, CancellationToken cancellationToken)
     {
-        cancellation.Cancel();
-        if (acceptLoop is not null)
-        {
-            try
-            {
-                await acceptLoop.ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-            }
-        }
-
-        cancellation.Dispose();
-    }
-
-    private async Task AcceptLoopAsync(CancellationToken cancellationToken)
-    {
-        var listener = CreateServerStream();
         try
         {
-            while (!cancellationToken.IsCancellationRequested)
+            using var reader = new StreamReader(pipe, Encoding.UTF8, false, 256, leaveOpen: true);
+            var line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+            if (line is { Length: > 0 and <= 256 })
             {
-                try
-                {
-                    await listener.WaitForConnectionAsync(cancellationToken).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    break;
-                }
-                catch (IOException)
-                {
-                    var spoiled = listener;
-                    listener = CreateServerStream();
-                    await spoiled.DisposeAsync().ConfigureAwait(false);
-                    continue;
-                }
-
-                var pipe = listener;
-                listener = CreateServerStream();
-                await using (pipe.ConfigureAwait(false))
-                {
-                    try
-                    {
-                        using var reader = new StreamReader(pipe, Encoding.UTF8, false, 256, leaveOpen: true);
-                        var line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
-                        if (line is { Length: > 0 and <= 256 })
-                        {
-                            onRequest(line.Trim());
-                        }
-                    }
-                    catch (Exception ex) when (ex is IOException or OperationCanceledException)
-                    {
-                        // A requester that went away mid-request asked for nothing.
-                    }
-                }
+                onRequest(line.Trim());
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or OperationCanceledException)
         {
-            log?.Invoke($"Zetl control pipe stopped: {ex.Message}");
+            // A requester that went away mid-request asked for nothing.
         }
-        finally
-        {
-            await listener.DisposeAsync().ConfigureAwait(false);
-        }
-    }
 
-    private NamedPipeServerStream CreateServerStream() => new(
-        pipeName,
-        PipeDirection.In,
-        NamedPipeServerStream.MaxAllowedServerInstances,
-        PipeTransmissionMode.Byte,
-        PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        return true;
+    }
 }

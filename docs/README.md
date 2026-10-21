@@ -64,6 +64,8 @@ Ideas not yet committed to any roadmap are collected in [`ideas.md`](ideas.md).
   repetition, behavior boundaries and ranked experiments for reducing total source
 - [`mutation-completion-tail-review.md`](mutation-completion-tail-review.md) — CR-05
   prototype counts and the decision to retain explicit completion sequences
+- [`control-pipe-lifetime-cleanup.md`](control-pipe-lifetime-cleanup.md) — shared
+  listener ownership, host protocol boundaries and Windows/Unix validation
 - [`zetl-app-cleanup-audit.md`](zetl-app-cleanup-audit.md) — Zetl.App file map,
   functional owners, helper reuse and source/runtime reduction candidates
 - [`kastn-mainwindow-audit.md`](kastn-mainwindow-audit.md) — MainWindow ownership

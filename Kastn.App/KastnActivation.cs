@@ -14,15 +14,14 @@ namespace KASTN;
 internal sealed class KastnControlServer : IAsyncDisposable
 {
     private const int MaxRequestCharacters = 4096;
-    private readonly string pipeName;
-    private readonly CancellationTokenSource cancellation = new();
-    private Task? acceptLoop;
+    private readonly ZetlControlPipeListener listener;
 
     public KastnControlServer(string? pipeName = null)
     {
-        this.pipeName = string.IsNullOrWhiteSpace(pipeName)
-            ? KastnControlChannel.GetDefaultPipeName()
-            : pipeName;
+        listener = new(
+            string.IsNullOrWhiteSpace(pipeName) ? KastnControlChannel.GetDefaultPipeName() : pipeName,
+            PipeDirection.InOut,
+            ServeAsync);
     }
 
     /// Raised for an activation/restore request (focus Kastn, optional project).
@@ -45,79 +44,9 @@ internal sealed class KastnControlServer : IAsyncDisposable
 
     public KastnControlRequest? PendingRequest { get; private set; }
 
-    public void Start()
-    {
-        acceptLoop ??= Task.Run(() => AcceptLoopAsync(cancellation.Token));
-    }
+    public void Start() => listener.Start();
 
-    public async ValueTask DisposeAsync()
-    {
-        cancellation.Cancel();
-        if (acceptLoop is not null)
-        {
-            try
-            {
-                await acceptLoop.ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-            }
-        }
-
-        cancellation.Dispose();
-    }
-
-    private async Task AcceptLoopAsync(CancellationToken cancellationToken)
-    {
-        var listener = CreateServerStream();
-        try
-        {
-            while (!cancellationToken.IsCancellationRequested)
-            {
-                try
-                {
-                    await listener.WaitForConnectionAsync(cancellationToken).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    break;
-                }
-                catch (IOException)
-                {
-                    // A requester that vanished mid-accept spoils only this instance.
-                    var spoiled = listener;
-                    listener = CreateServerStream();
-                    await spoiled.DisposeAsync().ConfigureAwait(false);
-                    continue;
-                }
-
-                // Listen for the next requester before serving this one. On Unix the
-                // pipe is a socket shared by every server instance of the name and
-                // closed with the last one, so disposing this connection with no
-                // successor would reset any client that connected in the gap.
-                var pipe = listener;
-                listener = CreateServerStream();
-                await using (pipe.ConfigureAwait(false))
-                {
-                    if (!await ServeAsync(pipe, cancellationToken).ConfigureAwait(false))
-                    {
-                        break;
-                    }
-                }
-            }
-        }
-        finally
-        {
-            await listener.DisposeAsync().ConfigureAwait(false);
-        }
-    }
-
-    private NamedPipeServerStream CreateServerStream() => new(
-        pipeName,
-        PipeDirection.InOut,
-        NamedPipeServerStream.MaxAllowedServerInstances,
-        PipeTransmissionMode.Byte,
-        PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+    public ValueTask DisposeAsync() => listener.DisposeAsync();
 
     /// <summary>Serves one connection; false when cancellation ended the loop.</summary>
     private async Task<bool> ServeAsync(PipeStream pipe, CancellationToken cancellationToken)
