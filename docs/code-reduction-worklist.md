@@ -150,13 +150,14 @@ rejection. Framed project IPC and new framing/size-limit behavior are out of sco
 
 ### CR-07 — Typed theme field bindings
 
-**Status:** Ready for evaluation; next cleanup task. **Depends on:** Nothing; lower priority.
+**Status:** Palette bindings implemented; numeric bindings evaluated and rejected.
+Validation recorded below. **Depends on:** Nothing; lower priority.
 
-- [ ] Trial a local typed table for the nine palette and six numeric fields in
+- [x] Trial a local typed table for the nine palette and six numeric fields in
   [`ZetlSettingsWindow`](../Zetl.App/ZetlSettingsWindow.axaml.cs).
-- [ ] Preserve numeric fallbacks, trimming, refresh suppression, swatch borders,
+- [x] Preserve numeric fallbacks, trimming, refresh suppression, swatch borders,
   validation order and preview/save/cancel rollback.
-- [ ] Run settings editing/theme tests and count descriptors/accessors as well
+- [x] Run settings editing/theme tests and count descriptors/accessors as well
   as removed assignments. Avoid reflection and string property names.
 
 **Exit:** A smaller single source of truth, or a recorded rejection if the
@@ -164,7 +165,7 @@ binding layer outweighs the repeated assignments. Do not auto-copy all settings.
 
 ### CR-08 — Catalog cancellation checks
 
-**Status:** Evaluate later. **Depends on:** Nothing; small opportunity.
+**Status:** Ready for evaluation; next cleanup task. **Depends on:** Nothing; small opportunity.
 
 - [ ] Compare only template/creation cancellation in
   [`MainWindow.Templates`](../Kastn.App/MainWindow.Templates.cs) and
@@ -455,6 +456,54 @@ Checkpoint: `3bfa98b` — `Share control pipe listener ownership`.
   LinuxClipboardTests xUnit1031 warning remains; no new warning was introduced.
   Documentation reference and whitespace checks passed.
 
-Continue with **CR-07** for typed theme-field binding evaluation. VF-01 remains
-an open, separate investigation; passing subsequent suites alone does not
-resolve it.
+### CR-07 — Implemented palette subset October 20, 2026
+
+Checkpoint subject: `Consolidate theme palette field bindings`.
+
+- The settings window now pairs each of the nine palette properties with its
+  textbox, swatch and typed read/write accessors. One local table drives event
+  registration, field refresh, trimmed writes and swatch updates, replacing two
+  parallel control lists and separate property assignments. There is no
+  reflection, string property lookup or general settings-copying framework.
+- Counted three prototypes with normal loop braces, including all descriptors,
+  accessors and changed callers. The palette table is retained because it keeps
+  the related controls and property together as well as reducing total source.
+  Numeric bindings require more code than the six fields' existing assignments:
+
+  | Prototype | Settings window before | After | Net | Decision |
+  | --- | ---: | ---: | ---: | --- |
+  | Palette only | 742 | 734 | -8 | Retained and tested |
+  | Numeric only | 742 | 751 | +9 | Rejected; not compiled |
+  | Palette and numeric | 742 | 743 | +1 | Rejected; not compiled |
+
+- Production is **249 files / 56,472 lines**; cumulative worklist reduction is
+  **200 lines** from 56,672. Test source grows by **145 lines**, counted
+  separately. Counted prototypes live under ignored
+  `artifacts/analysis/cr07-theme-bindings/`.
+- Twelve new headless cases passed against the original implementation before
+  extraction. They cover every property's initial value, both variants, refresh
+  suppression, live preview without persistence, trimmed saves, variant
+  switching, rollback to the saved baseline, all nine invalid swatches and
+  repairs, null input and validation order. Settings/theme checks passed
+  **36 cases / 0 failed** both before and after extraction. Raw results live
+  under ignored `artifacts/test-results/cr07/`.
+- The existing behavior uses the current theme's **Dark border even for Light
+  swatches**; that is preserved and tested. Invalid colors retain transparent
+  backgrounds and red borders. The numeric refresh, six fallback values,
+  numeric event enumeration and preview/save/reset/import/export methods were
+  also compared with the preceding commit and are unchanged.
+- Palette descriptors are readonly value records; accessors are static lambdas
+  that cannot capture the active palette or window. The table adds delegate
+  calls on this infrequent settings path and a constructor-only projection for
+  event registration. No runtime speed or allocation improvement is claimed.
+- Solution Release build passed. Full Release suite: **1,846 passed /
+  23 skipped / 0 failed** in `cr07-full-release.trx`. Test compilation retained
+  only the existing LinuxClipboardTests xUnit1031 warning; no new warning was
+  introduced. Documentation references and whitespace checks passed.
+- Native desktop appearance was not exercised; these headless checks cover the
+  actual controls and theme persistence/session behavior. No platform-specific
+  code or XAML changed.
+
+Continue with **CR-08** for catalog cancellation evaluation. VF-01 remains an
+open, separate investigation; passing subsequent suites alone does not resolve
+it.

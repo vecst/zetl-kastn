@@ -5,6 +5,8 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Threading;
 using Xunit;
 using ZetlSettingsWindow = ZetlApp::ZETL.ZetlSettingsWindow;
 using ZetlThemeEditorSession = ZetlApp::ZETL.ZetlThemeEditorSession;
@@ -97,6 +99,133 @@ public sealed class ZetlSettingsEditingTests
         Assert.Equal(before, File.ReadAllText(fixture.Settings.SettingsPath));
         Click(window, "cancelButton");
         Assert.Equal("Dark", fixture.Manager.CurrentVariant);
+    }
+
+    [AvaloniaTheory]
+    [InlineData("Dark")]
+    [InlineData("Light")]
+    public void EveryPaletteFieldRefreshesPreviewsAndSavesOnlyItsSelectedVariant(string variant)
+    {
+        using var fixture = new Fixture();
+        var theme = PaletteTestTheme();
+        fixture.Themes.Save(theme);
+        fixture.Manager.Apply(theme, "Dark");
+        var window = fixture.Window();
+        window.Show();
+        window.FindControl<ComboBox>("variantBox")!.SelectedItem = variant;
+        Dispatcher.UIThread.RunJobs();
+
+        var original = JsonSerializer.Serialize(theme, JsonFile.Options);
+        var palette = JsonSerializer.SerializeToElement(variant == "Light" ? theme.Light : theme.Dark, JsonFile.Options);
+        foreach (var field in PaletteFields)
+        {
+            var color = palette.GetProperty(char.ToLowerInvariant(field[0]) + field[1..]).GetString();
+            Assert.Equal(color, window.FindControl<TextBox>($"theme{field}Box")!.Text);
+            var swatch = window.FindControl<Border>($"theme{field}Swatch")!;
+            Assert.Equal(Color.Parse(color!), Assert.IsAssignableFrom<ISolidColorBrush>(swatch.Background).Color);
+            Assert.Equal(Color.Parse(theme.Dark.Border), Assert.IsAssignableFrom<ISolidColorBrush>(swatch.BorderBrush).Color);
+        }
+        Assert.Equal(original, JsonSerializer.Serialize(fixture.Manager.CurrentTheme, JsonFile.Options));
+
+        for (var index = 0; index < PaletteFields.Length; index++)
+        {
+            window.FindControl<TextBox>($"theme{PaletteFields[index]}Box")!.Text = $"#30{index + 1:X4}";
+        }
+        Dispatcher.UIThread.RunJobs();
+        var edited = JsonFile.Clone(theme);
+        if (variant == "Light")
+        {
+            edited.Light = TestPalette("30");
+        }
+        else
+        {
+            edited.Dark = TestPalette("30");
+        }
+        var expected = JsonSerializer.Serialize(edited, JsonFile.Options);
+        Assert.Equal(expected, JsonSerializer.Serialize(fixture.Manager.CurrentTheme, JsonFile.Options));
+        Assert.Equal(original, JsonSerializer.Serialize(fixture.Themes.Resolve(theme.Id), JsonFile.Options));
+        foreach (var field in PaletteFields)
+        {
+            var input = window.FindControl<TextBox>($"theme{field}Box")!;
+            var swatch = window.FindControl<Border>($"theme{field}Swatch")!;
+            Assert.Equal(Color.Parse(input.Text!), Assert.IsAssignableFrom<ISolidColorBrush>(swatch.Background).Color);
+            // Trimming applies to the document; the editor retains the user's text.
+            input.Text = $"  {input.Text}  ";
+        }
+        Click(window, "themeSaveButton");
+        Assert.Equal(expected, JsonSerializer.Serialize(fixture.Themes.Resolve(theme.Id), JsonFile.Options));
+        Assert.Equal(variant, fixture.Settings.Settings.ThemeVariant);
+
+        window.FindControl<ComboBox>("variantBox")!.SelectedItem = variant == "Light" ? "Dark" : "Light";
+        Dispatcher.UIThread.RunJobs();
+        window.FindControl<ComboBox>("variantBox")!.SelectedItem = variant;
+        Dispatcher.UIThread.RunJobs();
+        for (var index = 0; index < PaletteFields.Length; index++)
+        {
+            Assert.Equal($"#30{index + 1:X4}", window.FindControl<TextBox>($"theme{PaletteFields[index]}Box")!.Text);
+        }
+        window.FindControl<TextBox>("themeAccentBox")!.Text = "#FEDCBA";
+        Dispatcher.UIThread.RunJobs();
+        Click(window, "cancelButton");
+        Assert.Equal(expected, JsonSerializer.Serialize(fixture.Manager.CurrentTheme, JsonFile.Options));
+        Assert.Equal(variant, fixture.Manager.CurrentVariant);
+    }
+
+    [AvaloniaTheory]
+    [InlineData("WindowBackground", "window background")]
+    [InlineData("Surface", "surface")]
+    [InlineData("SurfaceAlt", "alternate surface")]
+    [InlineData("Text", "text")]
+    [InlineData("MutedText", "muted text")]
+    [InlineData("Accent", "accent")]
+    [InlineData("AccentText", "accent text")]
+    [InlineData("Border", "border")]
+    [InlineData("Error", "error")]
+    public void InvalidPaletteFieldMarksItsOwnSwatchAndCannotPreviewOrSave(string field, string label)
+    {
+        using var fixture = new Fixture();
+        var window = fixture.Window();
+        window.Show();
+        window.FindControl<ComboBox>("variantBox")!.SelectedItem = "Light";
+        Dispatcher.UIThread.RunJobs();
+        var before = JsonSerializer.Serialize(fixture.Manager.CurrentTheme, JsonFile.Options);
+        var settingsBefore = File.ReadAllText(fixture.Settings.SettingsPath);
+        var input = window.FindControl<TextBox>($"theme{field}Box")!;
+        var validColor = input.Text;
+        input.Text = "invalid color";
+        Dispatcher.UIThread.RunJobs();
+        Click(window, "themeSaveButton");
+
+        var validation = window.FindControl<TextBlock>("themeValidationText")!;
+        Assert.True(validation.IsVisible);
+        Assert.Equal($"Light {label} must be #RRGGBB or #AARRGGBB.", validation.Text);
+        var swatch = window.FindControl<Border>($"theme{field}Swatch")!;
+        Assert.Equal(Colors.Transparent, Assert.IsAssignableFrom<ISolidColorBrush>(swatch.Background).Color);
+        Assert.Equal(Colors.Red, Assert.IsAssignableFrom<ISolidColorBrush>(swatch.BorderBrush).Color);
+        Assert.Equal(before, JsonSerializer.Serialize(fixture.Manager.CurrentTheme, JsonFile.Options));
+        Assert.Equal(settingsBefore, File.ReadAllText(fixture.Settings.SettingsPath));
+
+        input.Text = validColor;
+        Dispatcher.UIThread.RunJobs();
+        Assert.False(validation.IsVisible);
+        Assert.Equal(Color.Parse(validColor!), Assert.IsAssignableFrom<ISolidColorBrush>(swatch.Background).Color);
+        Assert.Equal(Color.Parse(fixture.Manager.CurrentTheme.Dark.Border),
+            Assert.IsAssignableFrom<ISolidColorBrush>(swatch.BorderBrush).Color);
+    }
+
+    [AvaloniaFact]
+    public void ThemeValidationKeepsDocumentOrderForMultipleInvalidFields()
+    {
+        using var fixture = new Fixture();
+        var window = fixture.Window();
+        window.Show();
+        window.FindControl<TextBox>("themeErrorBox")!.Text = "invalid color";
+        window.FindControl<TextBox>("themeWindowBackgroundBox")!.Text = null;
+        window.FindControl<TextBox>("themeNameBox")!.Text = "   ";
+        Click(window, "themeSaveButton");
+
+        Assert.Equal("Theme name is required. Dark window background must be #RRGGBB or #AARRGGBB. "
+            + "Dark error must be #RRGGBB or #AARRGGBB.", window.FindControl<TextBlock>("themeValidationText")!.Text);
     }
 
     [AvaloniaFact]
@@ -192,6 +321,22 @@ public sealed class ZetlSettingsEditingTests
         Assert.Equal(id, fixture.Settings.Settings.ThemeId);
         Assert.Equal("Dark", fixture.Manager.CurrentVariant);
     }
+
+    private static readonly string[] PaletteFields =
+    [
+        "WindowBackground", "Surface", "SurfaceAlt", "Text", "MutedText",
+        "Accent", "AccentText", "Border", "Error"
+    ];
+
+    private static ZetlThemeDocument PaletteTestTheme() => new()
+    {
+        Id = "palette-test", Name = "Palette test", Light = TestPalette("10"), Dark = TestPalette("20")
+    };
+
+    private static ZetlThemePalette TestPalette(string prefix) =>
+        JsonSerializer.Deserialize<ZetlThemePalette>(JsonSerializer.Serialize(PaletteFields
+            .Select((field, index) => (Name: char.ToLowerInvariant(field[0]) + field[1..], Color: $"#{prefix}{index + 1:X4}"))
+            .ToDictionary(field => field.Name, field => field.Color)), JsonFile.Options)!;
 
     private static void SelectTheme(ZetlSettingsWindow window, string id, string variant)
     {

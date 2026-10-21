@@ -15,8 +15,7 @@ internal partial class ZetlSettingsWindow : Window
 {
     private readonly ZetlThemeManager? themeManager;
     private readonly ZetlThemeEditorSession? themeSession;
-    private List<TextBox> colorBoxes = [];
-    private List<Border> colorSwatches = [];
+    private List<PaletteField> colorFields = [];
     private ZetlThemeDocument? workingTheme => themeSession?.WorkingTheme;
     private bool refreshing;
 
@@ -170,29 +169,26 @@ internal partial class ZetlSettingsWindow : Window
         {
             themeSession = new ZetlThemeEditorSession(themeManager, themeStore, settingsStore);
             variantBox.ItemsSource = new[] { "System", "Light", "Dark" };
-            colorBoxes =
+            colorFields =
             [
-                themeWindowBackgroundBox,
-                themeSurfaceBox,
-                themeSurfaceAltBox,
-                themeTextBox,
-                themeMutedTextBox,
-                themeAccentBox,
-                themeAccentTextBox,
-                themeBorderBox,
-                themeErrorBox
-            ];
-            colorSwatches =
-            [
-                themeWindowBackgroundSwatch,
-                themeSurfaceSwatch,
-                themeSurfaceAltSwatch,
-                themeTextSwatch,
-                themeMutedTextSwatch,
-                themeAccentSwatch,
-                themeAccentTextSwatch,
-                themeBorderSwatch,
-                themeErrorSwatch
+                new(themeWindowBackgroundBox, themeWindowBackgroundSwatch,
+                    static p => p.WindowBackground, static (p, value) => p.WindowBackground = value),
+                new(themeSurfaceBox, themeSurfaceSwatch,
+                    static p => p.Surface, static (p, value) => p.Surface = value),
+                new(themeSurfaceAltBox, themeSurfaceAltSwatch,
+                    static p => p.SurfaceAlt, static (p, value) => p.SurfaceAlt = value),
+                new(themeTextBox, themeTextSwatch,
+                    static p => p.Text, static (p, value) => p.Text = value),
+                new(themeMutedTextBox, themeMutedTextSwatch,
+                    static p => p.MutedText, static (p, value) => p.MutedText = value),
+                new(themeAccentBox, themeAccentSwatch,
+                    static p => p.Accent, static (p, value) => p.Accent = value),
+                new(themeAccentTextBox, themeAccentTextSwatch,
+                    static p => p.AccentText, static (p, value) => p.AccentText = value),
+                new(themeBorderBox, themeBorderSwatch,
+                    static p => p.Border, static (p, value) => p.Border = value),
+                new(themeErrorBox, themeErrorSwatch,
+                    static p => p.Error, static (p, value) => p.Error = value)
             ];
 
             themeBox.SelectionChanged += (_, _) => SelectTheme();
@@ -205,7 +201,7 @@ internal partial class ZetlSettingsWindow : Window
                     ApplyLivePreview();
                 }
             };
-            foreach (var textBox in colorBoxes
+            foreach (var textBox in colorFields.Select(static field => field.Input)
                 .Append(themeNameBox)
                 .Append(themeFontFamilyBox)
                 .Append(themeMonoFontFamilyBox))
@@ -487,15 +483,10 @@ internal partial class ZetlSettingsWindow : Window
 
         var wasRefreshing = refreshing;
         refreshing = true;
-        themeWindowBackgroundBox.Text = palette.WindowBackground;
-        themeSurfaceBox.Text = palette.Surface;
-        themeSurfaceAltBox.Text = palette.SurfaceAlt;
-        themeTextBox.Text = palette.Text;
-        themeMutedTextBox.Text = palette.MutedText;
-        themeAccentBox.Text = palette.Accent;
-        themeAccentTextBox.Text = palette.AccentText;
-        themeBorderBox.Text = palette.Border;
-        themeErrorBox.Text = palette.Error;
+        foreach (var field in colorFields)
+        {
+            field.Input.Text = field.Read(palette);
+        }
         RefreshSwatches();
         refreshing = wasRefreshing;
     }
@@ -521,15 +512,10 @@ internal partial class ZetlSettingsWindow : Window
         var palette = ActivePalette;
         if (palette is not null)
         {
-            palette.WindowBackground = themeWindowBackgroundBox.Text?.Trim() ?? "";
-            palette.Surface = themeSurfaceBox.Text?.Trim() ?? "";
-            palette.SurfaceAlt = themeSurfaceAltBox.Text?.Trim() ?? "";
-            palette.Text = themeTextBox.Text?.Trim() ?? "";
-            palette.MutedText = themeMutedTextBox.Text?.Trim() ?? "";
-            palette.Accent = themeAccentBox.Text?.Trim() ?? "";
-            palette.AccentText = themeAccentTextBox.Text?.Trim() ?? "";
-            palette.Border = themeBorderBox.Text?.Trim() ?? "";
-            palette.Error = themeErrorBox.Text?.Trim() ?? "";
+            foreach (var field in colorFields)
+            {
+                field.Write(palette, field.Input.Text?.Trim() ?? "");
+            }
         }
         workingTheme.Typography.FontFamily = themeFontFamilyBox.Text?.Trim() ?? "";
         workingTheme.Typography.MonoFontFamily = themeMonoFontFamilyBox.Text?.Trim() ?? "";
@@ -699,23 +685,29 @@ internal partial class ZetlSettingsWindow : Window
         {
             return;
         }
-        for (var index = 0; index < colorBoxes.Count; index++)
+        foreach (var field in colorFields)
         {
             try
             {
-                colorSwatches[index].Background = new SolidColorBrush(
-                    Color.Parse(colorBoxes[index].Text ?? ""));
-                colorSwatches[index].BorderBrush = themeManager.CurrentTheme.Dark.Border is { } border
+                field.Swatch.Background = new SolidColorBrush(
+                    Color.Parse(field.Input.Text ?? ""));
+                field.Swatch.BorderBrush = themeManager.CurrentTheme.Dark.Border is { } border
                     ? new SolidColorBrush(Color.Parse(border))
                     : Brushes.Gray;
             }
             catch (FormatException)
             {
-                colorSwatches[index].Background = Brushes.Transparent;
-                colorSwatches[index].BorderBrush = Brushes.Red;
+                field.Swatch.Background = Brushes.Transparent;
+                field.Swatch.BorderBrush = Brushes.Red;
             }
         }
     }
+
+    private readonly record struct PaletteField(
+        TextBox Input,
+        Border Swatch,
+        Func<ZetlThemePalette, string> Read,
+        Action<ZetlThemePalette, string> Write);
 
     private IEnumerable<NumericUpDown> NumericFields()
     {
