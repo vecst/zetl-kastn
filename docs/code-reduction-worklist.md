@@ -57,21 +57,21 @@ net source reduction. Do not combine mutation completion tails in this batch.
 
 ### CR-02 — Bucket target lookup and revision checks
 
-**Status:** Ready; next task. **Depends on:** CR-01 evaluation (complete).
+**Status:** Implemented; validation recorded below. **Depends on:** CR-01 evaluation (complete).
 
 Scope: `UpdateBucket`, `SetBucketHeading`, `DeleteBucket` and `ReorderBucket`.
 
-- [ ] Check whether the proven slip pattern fits a separate typed bucket helper.
-- [ ] Preserve reserved-name rules, heading changes, reorder behavior, revision
+- [x] Check whether the proven slip pattern fits a separate typed bucket helper.
+- [x] Preserve reserved-name rules, heading changes, reorder behavior, revision
   rejection and the different delete response.
-- [ ] Run relevant service/contract tests and record the net source change.
+- [x] Run relevant service/contract tests and record the net source change.
 
 **Done when:** The four callers are simpler, existing envelopes and events are
 unchanged, and the helper does not require a general mutation framework.
 
 ### CR-03 — Project metadata target lookup and revision checks
 
-**Status:** Pending. **Depends on:** CR-01 and CR-02 evaluations.
+**Status:** Ready; next task. **Depends on:** CR-01 and CR-02 evaluations (complete).
 
 Scope: `RenameProject`, `SetProjectStatus`, `SetJournalMode`, `SetProjectView`,
 `SaveProjectView`, `DeleteProjectView` and `DeleteProject`.
@@ -205,6 +205,24 @@ catalog editor superclass and no partial document copies.
   relevant tests before creating a deletion task. The audit established no new
   list of safely removable methods.
 
+## Validation follow-ups
+
+### VF-01 — Intermittent 96-picture Board selection failure
+
+**Status:** Open; observed during CR-02 validation.
+
+- [ ] Investigate `NinetySixPictureBoardReleasesPictureAndDualPeekSourcesOnEviction`
+  with `dual: false`: after selecting `note-95` and settling pictures, the card
+  was absent at `KastnPictureViewportUITests.cs:108` in the first full run.
+- [ ] Establish reproducible completion/layout ordering and add a controlled
+  regression if a defect is confirmed. The direct snapshot/cache harness does
+  not use project service handlers; no Board code changed in CR-02. The cause
+  and its presence on the unchanged parent have not been established.
+
+Both Board cases passed on the immediate isolated rerun. Preserve the failing
+TRX and subsequent results under `artifacts/test-results/cr02/`; passing retries
+do not close this investigation.
+
 ## Per-batch completion record
 
 For each CR item, append an outcome here with its status (`implemented`,
@@ -220,8 +238,7 @@ need reference and whitespace checks rather than an application test run.
 
 ### CR-01 — Implemented October 20, 2026
 
-Checkpoint: the commit containing this entry, titled
-`Consolidate slip mutation target checks`.
+Checkpoint: `9dcc0b4` — `Consolidate slip mutation target checks`.
 
 - `CheckSlipMutationTarget` privately combines the existing slip lookup,
   not-found response and revision check. All six callers retain their payload,
@@ -250,5 +267,43 @@ Checkpoint: the commit containing this entry, titled
   introduced; native desktop smoke checks were not performed for this private
   service extraction.
 
-Continue with **CR-02**. The end-of-first-pass gate remains open until CR-01
+### CR-02 — Implemented October 20, 2026
+
+Checkpoint: the commit containing this entry, titled
+`Consolidate bucket mutation target checks`.
+
+- `CheckBucketMutationTarget` privately combines the existing bucket lookup,
+  not-found response and revision check for all four handlers. It returns the
+  owning project/bucket as a value tuple without a callback framework. Slip and
+  bucket checks remain separate typed helpers within the existing service.
+- Service source: **1,404 -> 1,379 lines**, including the new helper; net **-25**.
+  Total production source: **56,625 -> 56,600**, still 248 files. Cumulative
+  worklist reduction: **72 lines** from 56,672. Test source grows by 165 lines
+  separately.
+- Eleven new characterization cases passed against the original bucket
+  handlers before extraction. They cover missing/stale targets before malformed
+  payloads, required/invalid revisions, full bucket conflict snapshots,
+  protected-bucket error ordering, cached retries and response/event shapes.
+- Deleted-heading protection remains after the revision check and before
+  payload conversion. Bucket deletion still returns no payload and publishes
+  a Deleted event; update, heading and reorder return bucket snapshots and
+  publish Updated events. Scratch/Deleted protections, reserved-name rules,
+  parent-cycle validation and reorder validation remain in their callers.
+- Post-refactor service/contract checks: **88 passed / 0 failed**. The four
+  handlers' validation/mutation/response tails were also compared with the
+  preceding commit and are unchanged. Raw test results live under ignored
+  `artifacts/test-results/cr02/`.
+- Solution Release build passed. The initial full suite had **1,782 passed /
+  23 skipped / 1 failed** (`cr02-full-release.trx`); the Board viewport failure
+  is tracked as VF-01 above. Both Board cases then passed without code changes
+  in `cr02-board-viewport-check.trx`. The existing `LinuxClipboardTests.cs`
+  xUnit1031 warning remains; no new analyzer warning was introduced.
+- The unchanged full-suite repeat passed: **1,783 passed / 23 skipped /
+  0 failed** in `cr02-full-release-repeat.trx`. VF-01 remains open because the
+  intermittent selection failure has not been reproduced deterministically or
+  fixed. Documentation reference and whitespace checks passed.
+- No runtime speedup is claimed. Native desktop behavior was not exercised for
+  this private service extraction.
+
+Continue with **CR-03**. The end-of-first-pass gate remains open until CR-01
 through CR-04 are evaluated; each batch records its own validation.

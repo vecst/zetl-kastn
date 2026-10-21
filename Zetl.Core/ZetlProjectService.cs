@@ -700,24 +700,13 @@ internal sealed class ZetlProjectService
 
     private ZetlResponseEnvelope UpdateBucket(ZetlCommandEnvelope command)
     {
-        var found = FindBucket(command.ProjectId!, command.TargetId!);
-        if (found is null)
+        var error = CheckBucketMutationTarget(command, out var target);
+        if (error is not null)
         {
-            return NotFound(command, ZetlEntityKind.Bucket, command.TargetId!);
+            return error;
         }
 
-        var (project, bucket) = found.Value;
-        var conflict = CheckRevision(
-            command,
-            ZetlEntityKind.Bucket,
-            bucket.Id,
-            bucket.Revision,
-            ZetlProjectSnapshotMapper.ToSnapshot(bucket));
-        if (conflict is not null)
-        {
-            return conflict;
-        }
-
+        var (project, bucket) = target;
         var payload = Payload<UpdateBucketCommand>(command);
         if (string.IsNullOrWhiteSpace(payload.Name))
         {
@@ -752,24 +741,13 @@ internal sealed class ZetlProjectService
 
     private ZetlResponseEnvelope SetBucketHeading(ZetlCommandEnvelope command)
     {
-        var found = FindBucket(command.ProjectId!, command.TargetId!);
-        if (found is null)
+        var error = CheckBucketMutationTarget(command, out var target);
+        if (error is not null)
         {
-            return NotFound(command, ZetlEntityKind.Bucket, command.TargetId!);
+            return error;
         }
 
-        var (project, bucket) = found.Value;
-        var conflict = CheckRevision(
-            command,
-            ZetlEntityKind.Bucket,
-            bucket.Id,
-            bucket.Revision,
-            ZetlProjectSnapshotMapper.ToSnapshot(bucket));
-        if (conflict is not null)
-        {
-            return conflict;
-        }
-
+        var (project, bucket) = target;
         if (ZetlStateRules.IsDeletedBucket(bucket))
         {
             return ValidationError(command, "deleted_bucket_protected", "The Deleted bucket has no heading.");
@@ -784,24 +762,13 @@ internal sealed class ZetlProjectService
 
     private ZetlResponseEnvelope DeleteBucket(ZetlCommandEnvelope command)
     {
-        var found = FindBucket(command.ProjectId!, command.TargetId!);
-        if (found is null)
+        var error = CheckBucketMutationTarget(command, out var target);
+        if (error is not null)
         {
-            return NotFound(command, ZetlEntityKind.Bucket, command.TargetId!);
+            return error;
         }
 
-        var (project, bucket) = found.Value;
-        var conflict = CheckRevision(
-            command,
-            ZetlEntityKind.Bucket,
-            bucket.Id,
-            bucket.Revision,
-            ZetlProjectSnapshotMapper.ToSnapshot(bucket));
-        if (conflict is not null)
-        {
-            return conflict;
-        }
-
+        var (project, bucket) = target;
         if (ZetlStateRules.IsScratchBucket(bucket))
         {
             return ValidationError(command, "scratch_protected", "The Scratch bucket cannot be deleted.");
@@ -819,24 +786,13 @@ internal sealed class ZetlProjectService
 
     private ZetlResponseEnvelope ReorderBucket(ZetlCommandEnvelope command)
     {
-        var found = FindBucket(command.ProjectId!, command.TargetId!);
-        if (found is null)
+        var error = CheckBucketMutationTarget(command, out var target);
+        if (error is not null)
         {
-            return NotFound(command, ZetlEntityKind.Bucket, command.TargetId!);
+            return error;
         }
 
-        var (project, bucket) = found.Value;
-        var conflict = CheckRevision(
-            command,
-            ZetlEntityKind.Bucket,
-            bucket.Id,
-            bucket.Revision,
-            ZetlProjectSnapshotMapper.ToSnapshot(bucket));
-        if (conflict is not null)
-        {
-            return conflict;
-        }
-
+        var (project, bucket) = target;
         var payload = Payload<ReorderBucketCommand>(command);
         if (payload.BeforeBucketId is not null)
         {
@@ -1155,6 +1111,25 @@ internal sealed class ZetlProjectService
             settings.DefaultTsvRowLength,
             settings.ReplayReviewBucketId,
             renderKind);
+    }
+
+    private ZetlResponseEnvelope? CheckBucketMutationTarget(
+        ZetlCommandEnvelope command,
+        out (ZetlProject Project, ZetlBucket Bucket) target)
+    {
+        var found = FindBucket(command.ProjectId!, command.TargetId!);
+        target = found.GetValueOrDefault();
+        if (found is null)
+        {
+            return NotFound(command, ZetlEntityKind.Bucket, command.TargetId!);
+        }
+
+        return CheckRevision(
+            command,
+            ZetlEntityKind.Bucket,
+            target.Bucket.Id,
+            target.Bucket.Revision,
+            ZetlProjectSnapshotMapper.ToSnapshot(target.Bucket));
     }
 
     private ZetlResponseEnvelope? CheckSlipMutationTarget(
