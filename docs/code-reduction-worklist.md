@@ -182,13 +182,13 @@ catalog editor superclass and no partial document copies.
 
 ### CR-09 — Exact bucket-settings conversion
 
-**Status:** Ready for evaluation; next cleanup task. **Depends on:** Nothing; small opportunity.
+**Status:** Implemented; validation recorded below. **Depends on:** Nothing; small opportunity.
 
-- [ ] Compare the six-field domain-to-contract copies in
+- [x] Compare the six-field domain-to-contract copies in
   [`ZetlTemplate`](../Zetl.Core/ZetlTemplate.cs) and
   [`ZetlProjectSnapshotMapper`](../Zetl.Core/ZetlProjectSnapshotMapper.cs).
-- [ ] Share only an identical typed conversion with actual net savings.
-- [ ] Preserve template default-kind/replay-review omissions, reverse-mapping
+- [x] Share only an identical typed conversion with actual net savings.
+- [x] Preserve template default-kind/replay-review omissions, reverse-mapping
   defaults, unknown stored fields and contract privacy boundaries; run relevant
   template, snapshot and contract tests.
 
@@ -507,7 +507,7 @@ Checkpoint: `e2f5aa1` — `Consolidate theme palette field bindings`.
 
 ### CR-08 — Evaluated and rejected October 20, 2026
 
-Checkpoint subject: `Record catalog cancellation evaluation`.
+Checkpoint: `b8b0fcf` — `Record catalog cancellation evaluation`.
 
 - Both callers already express the same cancellation policy in ten lines:
   capture the current session and controls, fingerprint the captured document,
@@ -559,6 +559,69 @@ Checkpoint subject: `Record catalog cancellation evaluation`.
   checked; no runtime or allocation improvement is claimed.
 
 Revisit if more callers need the exact same discard policy or a concrete
-correctness requirement calls for one owner. Continue with **CR-09** for exact
-bucket-settings conversion. VF-01 remains an open, separate investigation;
-passing subsequent suites alone does not resolve it.
+correctness requirement calls for one owner.
+
+### CR-09 — Implemented October 20, 2026
+
+Checkpoint subject: `Share bucket settings contract conversion`.
+
+- `ZetlProjectSnapshotMapper.ToContract` now owns the exact six-field conversion
+  used by bucket snapshots and template-to-create commands: `Kind`,
+  `DefaultKind`, `DefaultCompileMode`, `DefaultStartingText`,
+  `DefaultTsvRowLength` and `ReplayReviewBucketId`. Both callers use this typed
+  helper; the existing mapper remains the conversion owner. No new file,
+  reflection, delegates or generic mapping layer was introduced.
+- The helper preserves raw values, casing, whitespace, line endings and null
+  review IDs. It creates a fresh contract settings record per call, as before,
+  and leaves source settings and documents untouched. Local pass-through review
+  links remain outside the contract; the helper documents that boundary.
+- Count includes the helper, its privacy comment and both callers:
+
+  | Production source | Before | After | Net |
+  | --- | ---: | ---: | ---: |
+  | `ZetlTemplate.cs` | 443 | 435 | -8 |
+  | `ZetlProjectSnapshotMapper.cs` | 214 | 217 | +3 |
+  | Combined | 657 | 652 | **-5** |
+
+- Production is **249 files / 56,467 lines**; cumulative worklist reduction is
+  **205 lines** from 56,672. New test source is **84 lines**, counted separately.
+- Seven new characterization cases passed against the original implementation
+  before extraction. Both projection paths are checked for exact serialized
+  public fields, defaults, distinct kind/default-kind values, unnormalized text,
+  historical stored review names, private-link exclusion and independent copies
+  across later source edits. A future-version template case checks that unknown
+  document/bucket fields and stored links survive projection without appearing
+  in the create contract.
+- Template/store/catalog/service/contract checks passed **128 cases / 0 failed**
+  before and after extraction. Raw results live under ignored
+  `artifacts/test-results/cr09/`. Solution Release build passed. Full Release
+  suite: **1,853 passed / 23 skipped / 0 failed** in `cr09-full-release.trx`.
+  Test compilation retained only the existing LinuxClipboardTests xUnit1031
+  warning; no new warning was introduced. Documentation links and whitespace
+  checks passed.
+- Creating a template from a project still uses `DefaultKind` for its kind and
+  omits the replay-review ID. The service's reverse conversion still supplies
+  defaults for absent contract settings. These intentionally different paths,
+  the domain/storage model and the public contract definitions are unchanged.
+- No runtime speed or allocation improvement is claimed. The helper retains one
+  contract-record allocation per conversion without additional intermediate
+  collections. No native platform behavior or UI code changed in this batch.
+
+### Audit queue gate — Complete October 20, 2026
+
+All nine candidate evaluations are closed: seven retained production changes,
+and CR-05/CR-08 rejected after counting prototypes. CR-07 retained only its
+palette subset and rejected numeric bindings.
+
+- Production baseline: **248 C# files / 56,672 lines** at `7ff34f6`.
+- Final production: **249 C# files / 56,467 lines**, a net **205-line reduction**
+  across eight changed production files, including the new listener owner.
+- Regression coverage adds **99 cases / 1,127 test-source lines**, counted
+  separately. Test/document growth is excluded from production savings.
+- Final validation: passing solution Release build and **1,853 passed /
+  23 skipped / 0 failed** full suite. These are source-size and regression
+  results, not a claim of measured runtime or memory improvement.
+
+Deferred investigations above remain open, including VF-01; passing later suites
+alone does not resolve that Board selection failure. Further abstraction work
+should start from a specific repeated policy or new measurement.

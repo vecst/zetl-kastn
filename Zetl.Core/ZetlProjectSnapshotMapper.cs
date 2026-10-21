@@ -115,6 +115,17 @@ internal static class ZetlProjectSnapshotMapper
         };
     }
 
+    // Pass-through review links are local state and stay out of the contract.
+    public static ZETL.Contracts.ZetlBucketSettings ToContract(ZetlBucketSettings settings) => new()
+    {
+        Kind = settings.Kind,
+        DefaultKind = settings.DefaultKind,
+        DefaultCompileMode = settings.DefaultCompileMode,
+        DefaultStartingText = settings.DefaultStartingText,
+        DefaultTsvRowLength = settings.DefaultTsvRowLength,
+        ReplayReviewBucketId = settings.ReplayReviewBucketId
+    };
+
     public static ZetlBucketSnapshot ToSnapshot(ZetlBucket bucket)
     {
         return new ZetlBucketSnapshot
@@ -123,15 +134,7 @@ internal static class ZetlProjectSnapshotMapper
             Revision = bucket.Revision,
             Name = bucket.Name,
             ParentBucketId = bucket.ParentBucketId,
-            Settings = new ZETL.Contracts.ZetlBucketSettings
-            {
-                Kind = bucket.Settings.Kind,
-                DefaultKind = bucket.Settings.DefaultKind,
-                DefaultCompileMode = bucket.Settings.DefaultCompileMode,
-                DefaultStartingText = bucket.Settings.DefaultStartingText,
-                DefaultTsvRowLength = bucket.Settings.DefaultTsvRowLength,
-                ReplayReviewBucketId = bucket.Settings.ReplayReviewBucketId
-            },
+            Settings = ToContract(bucket.Settings),
             HeadingAlign = bucket.HeadingAlign,
             HeadingBold = bucket.HeadingBold,
             HeadingLevel = bucket.HeadingLevel,

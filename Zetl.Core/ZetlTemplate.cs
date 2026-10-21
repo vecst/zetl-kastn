@@ -80,15 +80,7 @@ internal sealed class ZetlTemplateDocument
                 .Select(bucket => new CreateBucketDefinition
                 {
                     Name = bucket.Name,
-                    Settings = new ZETL.Contracts.ZetlBucketSettings
-                    {
-                        Kind = bucket.Settings.Kind,
-                        DefaultKind = bucket.Settings.DefaultKind,
-                        DefaultCompileMode = bucket.Settings.DefaultCompileMode,
-                        DefaultStartingText = bucket.Settings.DefaultStartingText,
-                        DefaultTsvRowLength = bucket.Settings.DefaultTsvRowLength,
-                        ReplayReviewBucketId = bucket.Settings.ReplayReviewBucketId
-                    }
+                    Settings = ZetlProjectSnapshotMapper.ToContract(bucket.Settings)
                 })
                 .ToList()
         };
