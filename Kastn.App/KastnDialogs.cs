@@ -39,39 +39,11 @@ internal static class KastnDialogs
         string initial = "",
         Func<string, string?>? validate = null)
     {
-        var input = new TextBox { Text = initial };
-        var validation = new TextBlock
-        {
-            Foreground = Avalonia.Media.Brushes.OrangeRed,
-            TextWrapping = Avalonia.Media.TextWrapping.Wrap,
-            IsVisible = false
-        };
         var dialog = Dialog(title, 390, 190);
         var ok = new Button { Content = "OK", Width = 84, IsDefault = true };
         var cancel = new Button { Content = "Cancel", Width = 84, IsCancel = true };
-        ok.Click += (_, _) =>
-        {
-            var value = input.Text?.Trim() ?? "";
-            if (value.Length == 0)
-            {
-                validation.Text = "Enter a value first.";
-                validation.IsVisible = true;
-                input.Focus();
-                return;
-            }
-
-            var error = validate?.Invoke(value);
-            if (error is not null)
-            {
-                validation.Text = error;
-                validation.IsVisible = true;
-                input.Focus();
-                input.SelectAll();
-                return;
-            }
-
-            dialog.Close(value);
-        };
+        var (input, validation) = ValidatedNameInput(
+            dialog, ok, initial, validate, value => dialog.Close(value));
         cancel.Click += (_, _) => dialog.Close(null);
         dialog.Content = new StackPanel
         {
@@ -85,11 +57,6 @@ internal static class KastnDialogs
                 Buttons(ok, cancel)
             }
         };
-        dialog.Opened += (_, _) =>
-        {
-            input.Focus();
-            input.SelectAll();
-        };
         return await dialog.ShowDialog<string?>(owner);
     }
 
@@ -101,7 +68,6 @@ internal static class KastnDialogs
         bool initialTemporary,
         Func<string, string?>? validate = null)
     {
-        var input = new TextBox { Text = initialName };
         var temporary = new CheckBox
         {
             Content = "Temporary project",
@@ -115,40 +81,13 @@ internal static class KastnDialogs
             Opacity = 0.72,
             IsVisible = allowTemporary
         };
-        var validation = new TextBlock
-        {
-            Foreground = Avalonia.Media.Brushes.OrangeRed,
-            TextWrapping = Avalonia.Media.TextWrapping.Wrap,
-            IsVisible = false
-        };
         var dialog = Dialog(title, 430, allowTemporary ? 260 : 190);
         var ok = new Button { Content = "OK", Width = 84, IsDefault = true };
         var cancel = new Button { Content = "Cancel", Width = 84, IsCancel = true };
-        ok.Click += (_, _) =>
-        {
-            var value = input.Text?.Trim() ?? "";
-            if (value.Length == 0)
-            {
-                validation.Text = "Enter a value first.";
-                validation.IsVisible = true;
-                input.Focus();
-                return;
-            }
-
-            var error = validate?.Invoke(value);
-            if (error is not null)
-            {
-                validation.Text = error;
-                validation.IsVisible = true;
-                input.Focus();
-                input.SelectAll();
-                return;
-            }
-
-            dialog.Close(new TemplateProjectPromptResult(
+        var (input, validation) = ValidatedNameInput(
+            dialog, ok, initialName, validate, value => dialog.Close(new TemplateProjectPromptResult(
                 value,
-                allowTemporary && temporary.IsChecked == true));
-        };
+                allowTemporary && temporary.IsChecked == true)));
         cancel.Click += (_, _) => dialog.Close(null);
         dialog.Content = new StackPanel
         {
@@ -163,11 +102,6 @@ internal static class KastnDialogs
                 validation,
                 Buttons(ok, cancel)
             }
-        };
-        dialog.Opened += (_, _) =>
-        {
-            input.Focus();
-            input.SelectAll();
         };
         return await dialog.ShowDialog<TemplateProjectPromptResult?>(owner);
     }
@@ -746,6 +680,51 @@ internal static class KastnDialogs
         };
         await dialog.ShowDialog(owner);
         return applyAnyway;
+    }
+
+    private static (TextBox Input, TextBlock Validation) ValidatedNameInput(
+        Window dialog,
+        Button ok,
+        string initial,
+        Func<string, string?>? validate,
+        Action<string> accept)
+    {
+        var input = new TextBox { Text = initial };
+        var validation = new TextBlock
+        {
+            Foreground = Avalonia.Media.Brushes.OrangeRed,
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+            IsVisible = false
+        };
+        ok.Click += (_, _) =>
+        {
+            var value = input.Text?.Trim() ?? "";
+            if (value.Length == 0)
+            {
+                validation.Text = "Enter a value first.";
+                validation.IsVisible = true;
+                input.Focus();
+                return;
+            }
+
+            var error = validate?.Invoke(value);
+            if (error is not null)
+            {
+                validation.Text = error;
+                validation.IsVisible = true;
+                input.Focus();
+                input.SelectAll();
+                return;
+            }
+
+            accept(value);
+        };
+        dialog.Opened += (_, _) =>
+        {
+            input.Focus();
+            input.SelectAll();
+        };
+        return (input, validation);
     }
 
     private static Window Dialog(string title, double width, double height)

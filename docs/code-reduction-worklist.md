@@ -88,18 +88,18 @@ project-specific mutation/deletion behavior remains explicit.
 
 ### CR-04 — Validated name prompts
 
-**Status:** Ready; next task, independent of service changes. **Depends on:** Nothing.
+**Status:** Implemented; validation recorded below. **Depends on:** Nothing.
 
 Scope: `PromptAsync` and `PromptTemplateProjectAsync` in
 [`KastnDialogs`](../Kastn.App/KastnDialogs.cs).
 
-- [ ] Add missing direct dialog coverage for trimming, empty/custom validation,
+- [x] Add missing direct dialog coverage for trimming, empty/custom validation,
   focus/selection, Enter/Esc, cancellation and temporary-project results.
-- [ ] Share matching validation/input wiring using the existing `Dialog` and
+- [x] Share matching validation/input wiring using the existing `Dialog` and
   `Buttons` helpers; keep layout and typed results visible at the callers.
-- [ ] Preserve messages, dimensions, default/cancel buttons, and the difference
+- [x] Preserve messages, dimensions, default/cancel buttons, and the difference
   between focusing empty input and selecting custom-invalid input.
-- [ ] Run direct dialog and affected workflow tests; count both callers plus
+- [x] Run direct dialog and affected workflow tests; count both callers plus
   the helper. Check native keyboard/focus behavior if headless tests cannot
   establish it, and record any outstanding check explicitly.
 
@@ -111,7 +111,7 @@ outside this first batch. Evaluate link-prompt reuse separately only if useful.
 
 ### CR-05 — Mutation completion tails
 
-**Status:** Evaluate later. **Depends on:** CR-01 through CR-03 evaluations.
+**Status:** Ready for evaluation; next cleanup task. **Depends on:** CR-01 through CR-03 evaluations (complete).
 
 - [ ] Compare snapshot mapping, publication and success responses; group only
   tails with identical payload, event kind, revision and snapshot location.
@@ -306,8 +306,7 @@ Checkpoint: `f67dee6` — `Consolidate bucket mutation target checks`.
 
 ### CR-03 — Implemented October 20, 2026
 
-Checkpoint: the commit containing this entry, titled
-`Consolidate project metadata mutation target checks`.
+Checkpoint: `12136cc` — `Consolidate project metadata mutation target checks`.
 
 - `CheckProjectMutationTarget` privately combines project lookup, not-found
   response and metadata revision checking for the seven handlers. It returns
@@ -339,6 +338,62 @@ Checkpoint: the commit containing this entry, titled
   compilation; no new warning was introduced. No runtime speedup is claimed,
   and native desktop behavior was not exercised for this private extraction.
 
-Continue with **CR-04**. The end-of-first-pass gate remains open until the
-validated prompt changes are evaluated. VF-01 remains an open, separate
-investigation; passing subsequent suites alone does not resolve it.
+### CR-04 — Implemented October 20, 2026
+
+Checkpoint: the commit containing this entry, titled
+`Share validated name prompt input wiring`.
+
+- `ValidatedNameInput` privately owns the text/validation controls, trimmed-name
+  validation, error focus/selection and initial focus wiring for the two matching
+  prompts. Each caller retains its layout, dimensions, buttons, cancel result
+  and typed acceptance result. The temporary checkbox/help and permission check
+  remain in the template caller. Other dialog methods and both caller layouts
+  were compared with the preceding commit and are unchanged.
+- Dialog source: **801 -> 780 lines**, including the helper; net **-21**.
+  Total production source: **56,541 -> 56,520**, still 248 files. Cumulative
+  worklist reduction: **152 lines** from 56,672. New test source is 200 lines
+  in `KastnNamePromptTests.cs`, counted separately.
+- Twenty new direct headless dialog cases passed against the original prompts
+  before extraction. After extraction the prompt and affected project-creation/
+  catalog workflow checks passed: **71 passed / 0 failed**. Raw results live
+  under ignored `artifacts/test-results/cr04/`.
+- Tests exercise the actual windows and controls, including initial selection,
+  whitespace trimming, empty/custom validation, callback inputs, distinct error
+  selection behavior, OK/Cancel, window close, physical Enter/Escape routing and
+  all eight temporary-permission/initial/edited combinations. They do not
+  substitute workflow prompt delegates for the dialogs under test.
+- Native OS activation/compositor behavior was not exercised. The headless tests
+  establish Avalonia keyboard routing and logical focus; external native-window
+  behavior remains part of platform smoke checks. No native activation helper
+  changed in this batch.
+- This is a source-size improvement, not a measured runtime speedup. The helper
+  accepts one result callback per dialog, adding closure/delegate indirection to
+  this infrequent UI path. No parsing/rendering hot path changed, and no
+  allocation reduction is claimed. No general dialog framework was introduced.
+- The test draft was updated to the current headless physical-key API before
+  extraction; final compilation retains only the existing `LinuxClipboardTests.cs`
+  xUnit1031 warning. No new analyzer/obsolete-API warning remains.
+- Solution Release build passed. Full Release suite: **1,822 passed /
+  23 skipped / 0 failed** in `cr04-full-release.trx`. Documentation references
+  and whitespace checks passed.
+
+### First-pass gate — Complete October 20, 2026
+
+CR-01 through CR-04 are implemented, with the final Release build and full suite
+passing as recorded above. Counts were reconciled against `7ff34f6`, the
+production baseline used by the audit:
+
+| Source | Before | After | Net |
+| --- | ---: | ---: | ---: |
+| `ZetlProjectService.cs` | 1,451 | 1,320 | -131 |
+| `KastnDialogs.cs` | 801 | 780 | -21 |
+| All production C# under the baseline convention | 56,672 | 56,520 | **-152** |
+
+There are still 248 production C# files. Regression coverage adds **68 cases**
+and **705 test-source lines**, counted separately from production savings.
+Documentation growth is also separate. These are source-size results; no
+runtime speed or memory improvement is asserted for these four batches.
+
+Continue with **CR-05** for conditional completion-tail evaluation. VF-01 remains
+an open, separate investigation; passing subsequent suites alone does not
+resolve it.
