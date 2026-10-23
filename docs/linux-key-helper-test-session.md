@@ -62,6 +62,20 @@ substitutes for those checks.
 
 ## Complete permission migration
 
+Before rebooting, quit the disposable-profile client and install the new desktop
+bundle as yourself. The build under `/tmp` may be cleared during restart, and the
+old installed copy still uses raw device access. Keep a separate backup of the
+old application directory as well as your profile if you want to compare it.
+
+```bash
+cd /tmp/zetl-key-helper-kh04.b7z5rh/artifacts/publish/linux-x64
+./install.sh --autostart
+"$HOME/.local/share/zetl/Zetl" --version
+```
+
+Launch the newly installed copy normally, verify your real profile and shortcuts,
+and only then proceed. This installer does not replace your notes/settings.
+
 Follow the migration section in [linux-setup.md](linux-setup.md): remove only
 the old Zetl broad uinput rule, leave `input` if other tools do not need it,
 then restart. The installer never edits a human account's group memberships.
@@ -69,7 +83,7 @@ then restart. The installer never edits a human account's group memberships.
 From a fresh login as the normal user, run the new app's audit:
 
 ```bash
-./Zetl --audit-linux-input-access
+"$HOME/.local/share/zetl/Zetl" --audit-linux-input-access
 ```
 
 Expected: supported keyboard nodes deny read access and uinput denies write
