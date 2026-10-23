@@ -5,6 +5,7 @@
   <Project Path="Zetl.Runtime/Zetl.Runtime.csproj" />
   <Project Path="Zetl.Linux/Zetl.Linux.csproj" />
   <Project Path="Zetl.KeyHelper/Zetl.KeyHelper.csproj" />
+  <Project Path="Zetl.KeyHelper.Service/Zetl.KeyHelper.Service.csproj" />
   <Project Path="Zetl.UI/Zetl.UI.csproj" />
   <Project Path="Zetl.App/Zetl.App.csproj" />
   <Project Path="Kastn.App/Kastn.App.csproj" />

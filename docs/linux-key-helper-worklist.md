@@ -76,8 +76,8 @@ injection is the independent `IZetlChordSender` contract. `ZetlLocalGestureSourc
 keeps the existing raw backend and Chordl processor together; Windows retains
 its native hook and synchronous tap decision. `ZetlHelperGestureSource` consumes
 only gesture messages and can be supplied to the host without a raw backend.
-The normal Linux factory still selects the existing in-process backend until
-KH-03 supplies the authenticated socket transport and device-owning service.
+The normal Linux factory still selects the existing in-process backend.
+KH-03 supplies the transport/service; KH-04 installs it and switches that factory.
 
 The following design gates are implemented and covered by the tests below:
 
@@ -168,21 +168,90 @@ The following design gates are implemented and covered by the tests below:
 
 ## KH-03: Device-owning service
 
-- Add a daemon host using the real Linux backend and the KH-01 engine.
-  One authorized connection, bounded handshake/read/write deadlines, bounded
-  queues, and serialized connection state are required.
-- Use a system-owned socket directory and executable. Verify the service peer
-  from the app too; a user-controlled socket path must not impersonate it.
-- On disconnect, overload, policy suspension, panic, session lock/switch,
-  metadata failure, or service termination, release virtual keys and all grabs.
-  Discard queued events and close the revoked connection before reauthorizing.
-  Re-arm only with a new valid session and an all-keys-up boundary.
-- Monitor session changes independently of requests. Decide and test the seat
-  policy, lock detection, multi-seat filtering, and remote-session behavior.
-  Do not grab every seat's keyboards for one authorized desktop user.
-- Test only synthetic devices whose output is captured by the harness before
-  involving physical keyboards. The existing Zetl process must not compete
-  with the test service for physical devices.
+Implemented October 23, 2026 as a tested daemon/transport, **not an installed
+service or permission migration**. `Zetl.KeyHelper.Service` compiles the existing
+kernel backend and Chordl engine without referencing desktop/runtime assemblies.
+The shared source list also builds its separate NativeAOT kernel test harness.
+
+- One authorized socket connection owns devices. Additional clients are
+  rejected immediately. Hello has a 2-second deadline, subsequent fixed-size
+  reads 1 second, writes 250 ms. The daemon's outgoing queue holds 64 packets;
+  the app transport holds 32. Input callbacks only enqueue; they never wait for
+  an app/socket reply. Commands run on one owner loop, and one writer orders
+  replies and gesture notifications.
+- Devices are not opened until the first valid context arrives. The daemon
+  uses the stock bindings, local native tap replay, and acknowledged allowlisted
+  injection. Startup first obtains a bounded initial authorization sample so
+  the client queued by socket activation is not rejected before the monitor ran.
+- The executable accepts only systemd's inherited listening descriptor at
+  `/run/zetl-key-helper/control.sock`. It requires a root-owned socket, parents
+  owned by root without group/other write access, and a root-owned native
+  executable with the same parent restrictions. Symlinks are rejected. A JIT
+  `dotnet` host cannot substitute for verifying the actual executable.
+- `ZetlUnixKeyHelperTransport` uses that fixed path, validates the parent/socket
+  ownership and the server's `SO_PEERCRED` uid, and supplies only gesture packets
+  to the KH-02 source. The listener must be created by systemd as root, before
+  the daemon runs under its dedicated account; the peer credential belongs to
+  the process that called `listen`. No user path/uid override is exposed through
+  settings, environment, or the production command line. Installation and
+  environment/library hardening remain KH-04.
+- A separate worker samples logind every 50 ms after each query. Input callbacks
+  read immutable samples with a 350 ms freshness limit; they never call D-Bus.
+  A 25 ms watchdog revokes stale/unauthorized connections even with no keys or
+  client requests. A generation records observed lock, session, metadata, and
+  freshness changes: a later unlock/recovery cannot revive an old connection
+  if the watchdog missed an intermediate sample. Polling still has a detection
+  window; `LockedHint` remains desktop-reported, requiring the KH-05 desktop audit.
+- A connection also compares Linux `CLOCK_BOOTTIME` with the monotonic gesture
+  clock. An offset change of 100 ms revokes it across suspend/resume even if its
+  monotonic policy lease still appears fresh. Unit tests simulate that offset;
+  actually suspending the desktop remains KH-05.
+- Disconnect, malformed/order violations, queue overflow, failed injection,
+  suspension, backend panic/failure, expired policy, authorization loss, listener
+  failure, and service shutdown close the connection and discard queued output.
+  The owner stops Chordl, releases virtual keys, and disposes all grabs before
+  accepting a replacement. Callbacks only signal shutdown; they never join the
+  reader from inside Chordl. A new connection must supply Hello/context again;
+  the existing all-keys-up/settle gate controls device acquisition.
+- **Seat policy: seat0 only.** Devices must be initialized in udev; absent
+  `ID_SEAT` means seat0, while other seats and lookup errors are denied. The
+  backend checks before opening, before grabbing, and during operation; a node
+  moved to another seat is released. Physical devices only in production.
+  Remote/greeter/inactive/locked sessions never authorize. Multiple seats and
+  non-logind systems are intentionally unsupported in this implementation.
+
+### Validation
+
+- 34 new cases cover ownership/type/mode checks, seat filtering, initial/stale
+  metadata, persistent revocation, real fragmented Unix sockets, single-client
+  ownership, idle/partial-frame deadlines, malformed/replayed requests, slow
+  readers, lifecycle cleanup, listener failure, simulated resume, and the actual
+  transport/source/service path with native replay and injection refusal.
+- All **100 helper/source/service cases pass on AerynOS**. Windows runs the
+  portable checks and skips the 12 Linux socket cases; the full Release suite
+  passes **1,962 tests, 35 platform/probe skips, zero failures**.
+- The daemon and both harnesses publish as NativeAOT on AerynOS with warnings
+  treated as errors and no AOT/trim warnings. The original no-device harness
+  still passes all 20 boundary checks, including denial of the actual locked
+  desktop.
+- `LinuxKeyHelperServiceProbe --synthetic-only` uses real evdev/uinput and the
+  production backend/service. Before injecting any key, it grabs the helper's
+  output. A unique synthetic input name is the only accepted keyboard. It
+  verifies ordinary forwarding, native tap replay, held gestures, virtual-key
+  release, and grab release across nine scenarios: disconnect, lock, session
+  switch, missing metadata, policy expiry, suspension command, panic, service
+  cancellation, and device-seat reassignment. Reconnect with Ctrl still held
+  stays ungrabbed until all keys are released. Even cleanup key-ups are captured
+  on the raw synthetic input before emission.
+- Synthetic authorization/seat transitions are injected test metadata, not
+  changes to the real desktop's lock state or udev rules. The production daemon's
+  signal registrations, root-owned socket activation, physical keyboards,
+  multi-user desktop transitions, actual sleep, and forced process termination
+  still require KH-04/KH-05 deployment/hardware checks.
+- Evidence: ignored `artifacts/analysis/key-helper-kh03/` and
+  `artifacts/test-results/key-helper-kh03/`; disposable remote build
+  `/tmp/zetl-key-helper-kh03.UJn7Mi`. No installed app, services, user groups,
+  device rules, or physical keyboard grabs were changed.
 
 ## KH-04: Installation and migration
 
@@ -193,6 +262,11 @@ The following design gates are implemented and covered by the tests below:
 - Add package/AppImage helper installation, update, rollback, and uninstall.
   Aeryn's SSH account currently cannot use noninteractive sudo; privileged
   installation needs a separate attended deployment step after testing.
+- Select `ZetlHelperGestureSource(new ZetlUnixKeyHelperTransport(), ...)` in
+  the normal Linux host after installation is available. Define reconnect and
+  setup/mismatch UX; disconnected sources stay off until a new source/connection
+  is created. The current desktop factory deliberately remains on the old backend
+  until this installation/migration step lands.
 - Only after the service works, remove the desktop user's `input` membership
   and broad uinput rule. Verify that the desktop app and another unprivileged
   process cannot open input devices while shortcuts still work.
@@ -219,10 +293,25 @@ dotnet publish tools/LinuxKeyHelperProbe/LinuxKeyHelperProbe.csproj -c Release -
 ./artifacts/key-helper-probe/LinuxKeyHelperProbe --self-test
 ```
 
+Build the device-owning daemon and run its isolated kernel checks on Linux:
+
+```bash
+dotnet publish Zetl.KeyHelper.Service/Zetl.KeyHelper.Service.csproj -c Release -r linux-x64 -o artifacts/key-helper-service
+dotnet publish tools/LinuxKeyHelperServiceProbe/LinuxKeyHelperServiceProbe.csproj -c Release -r linux-x64 -o artifacts/key-helper-service-probe
+./artifacts/key-helper-service-probe/LinuxKeyHelperServiceProbe --synthetic-only
+```
+
+The synthetic probe needs access to evdev/uinput; do not grant those permissions
+to an ordinary desktop account just to run it. Production has no synthetic or
+arbitrary-device CLI mode. Root-owned installed socket/service units are KH-04.
+
 The logind integration check requires an existing local graphical session;
 it does not unlock that session or modify it. Locked desktops must be denied.
 
 - [Linux Unix sockets and SO_PEERCRED](https://man7.org/linux/man-pages/man7/unix.7.html)
 - [systemd active-seat lookup](https://www.freedesktop.org/software/systemd/man/latest/sd_seat_get_active.html)
 - [logind session properties, including LockedHint](https://freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html)
+- [systemd socket descriptor validation](https://www.freedesktop.org/software/systemd/man/latest/sd_is_socket_unix.html)
+- [systemd seat assignment and ID_SEAT](https://www.freedesktop.org/software/systemd/man/latest/sd-login.html)
+- [Linux statx ownership and type fields](https://man7.org/linux/man-pages/man2/statx.2.html)
 - [NativeAOT deployment](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/)

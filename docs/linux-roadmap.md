@@ -275,8 +275,12 @@ Implementation batches and validation are tracked in
 [`linux-key-helper-worklist.md`](linux-key-helper-worklist.md). KH-01 establishes
 the tested protocol/authorization boundary and a NativeAOT harness on Aeryn.
 KH-02 adds the app's gesture-source interface, correlated copy/hold context,
-cached paste policy, and acknowledged injection. The device-owning service,
-normal Linux backend switch, and permission migration are still pending.
+cached paste policy, and acknowledged injection. KH-03 adds the NativeAOT
+device-owning daemon, authenticated Unix transport, independent revocation,
+seat0 filtering, and isolated kernel lifecycle checks. Installation, the normal
+Linux backend switch, and permission migration remain KH-04; desktop/hardware
+release verification remains KH-05. The checklist below includes those release
+gates, not only the implemented/tested components.
 
 The problem: membership in `input` (and the udev rule on `/dev/uinput`) lets
 every process the user runs read every keystroke and inject keys, not only
@@ -307,10 +311,9 @@ Design: a small key helper running as a system service.
       its working set is 4 MB (30 MB under JIT). Routing took about 30 µs per
       event from the first key (JIT: 8.8 ms for the first event, about 0.7 ms
       while still warming up).
-- [ ] Chordl's only AOT warnings are in `ChordlConfigLoader` (reflection
-      JSON and `JsonStringEnumConverter`); switch it to System.Text.Json
-      source generation. The helper may not need the loader at all if Zetl
-      sends the bound chords over the socket.
+- [x] Keep `ChordlConfigLoader` out of the helper's reachable code. The daemon
+      uses its own fixed shipped bindings; clients cannot send binding changes
+      or JSON configuration. NativeAOT publish has no AOT/trim warnings.
 - [ ] Zetl talks to it over a Unix socket and receives only results ("hold
       Ctrl+C on the Main lane"), never typed text.
 - [ ] The helper enforces its own allowlist of modifier combos (Ctrl/Shift

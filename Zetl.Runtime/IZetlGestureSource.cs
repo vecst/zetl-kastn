@@ -26,7 +26,7 @@ internal interface IZetlGestureSource : IZetlChordSender, IDisposable
     void SetContextProvider(Func<ZetlHelperPolicy> provider) { }
 }
 
-// This is the transport seam for KH-03. Implementations serialize writes on a
+// Implementations serialize writes on a
 // bounded queue; TrySend never performs socket I/O or waits for an app reply.
 // Dispose closes/cancels without joining the thread invoking a callback.
 internal interface IZetlKeyHelperTransport : IDisposable

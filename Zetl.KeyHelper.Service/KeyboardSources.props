@@ -1,0 +1,15 @@
+<Project>
+  <ItemGroup>
+    <!-- Shared source list keeps the NativeAOT probe on the exact kernel path
+         without referencing an executable or any desktop/runtime assembly. -->
+    <Compile Include="$(MSBuildThisFileDirectory)..\Zetl.Linux\LinuxKeyboardBackend.cs" Link="LinuxKeyboardBackend.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)..\Zetl.Linux\LinuxKeyboardRouter.cs" Link="LinuxKeyboardRouter.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)..\Zetl.Linux\LinuxKeyboardSetup.cs" Link="LinuxKeyboardSetup.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)..\Zetl.Linux\LinuxKeyMap.cs" Link="LinuxKeyMap.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)..\Zetl.Linux\LinuxEvdev.cs" Link="LinuxEvdev.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)..\Zetl.Linux\LinuxPosix.cs" Link="LinuxPosix.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)..\Zetl.Runtime\ZetlChordInjection.cs" Link="ZetlChordInjection.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)..\Zetl.Core\IKeyboardBackend.cs" Link="IKeyboardBackend.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)..\Zetl.Core\ZetlSyntheticModifier.cs" Link="ZetlSyntheticModifier.cs" />
+  </ItemGroup>
+</Project>

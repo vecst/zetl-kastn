@@ -28,6 +28,8 @@ internal sealed class LinuxKeyboardBackend : IKeyboardBackend
     private readonly bool allowVirtualDevices;
     private readonly string virtualDeviceName;
     private readonly Func<string, bool> acceptDeviceName;
+    private readonly Func<string, bool>? acceptDevicePath;
+    private readonly bool handleProcessSignals;
     private readonly Dictionary<string, Source> sources = [];
     private readonly HashSet<string> reportedDenied = [];
     private readonly Dictionary<string, long> deniedSince = [];
@@ -52,18 +54,23 @@ internal sealed class LinuxKeyboardBackend : IKeyboardBackend
         Action<string> log,
         bool allowInjectedInputForTesting,
         string virtualDeviceName = DefaultVirtualDeviceName,
-        Func<string, bool>? acceptDeviceName = null)
+        Func<string, bool>? acceptDeviceName = null,
+        Func<string, bool>? acceptDevicePath = null,
+        bool handleProcessSignals = true)
     {
         this.log = log;
         allowVirtualDevices = allowInjectedInputForTesting;
         this.virtualDeviceName = virtualDeviceName;
         this.acceptDeviceName = acceptDeviceName ?? (_ => true);
+        this.acceptDevicePath = acceptDevicePath;
+        this.handleProcessSignals = handleProcessSignals;
     }
 
     /// <summary>The kernel name of the virtual keyboard ("input42"), once started.</summary>
     public string? VirtualSysName => outputSysName;
 
     public string? SetupProblem { get; private set; }
+    public event Action? Stopped;
 
     public bool Start(Func<int, bool, bool, bool, bool> handleKeyEvent)
     {
@@ -108,7 +115,7 @@ internal sealed class LinuxKeyboardBackend : IKeyboardBackend
             log("Linux keyboard: no keyboard found yet; waiting for one to be connected.");
         }
 
-        foreach (var signal in new[] { PosixSignal.SIGTERM, PosixSignal.SIGHUP, PosixSignal.SIGINT })
+        foreach (var signal in handleProcessSignals ? new[] { PosixSignal.SIGTERM, PosixSignal.SIGHUP, PosixSignal.SIGINT } : [])
         {
             // Release before the default handling ends the process; never cancel it.
             signalRegistrations.Add(PosixSignalRegistration.Create(signal, _ => Dispose()));
@@ -160,7 +167,7 @@ internal sealed class LinuxKeyboardBackend : IKeyboardBackend
                 if (inotifyDescriptor >= 0) descriptors.Add(inotifyDescriptor);
                 descriptors.AddRange(grabbed.Select(source => source.Descriptor));
                 var waiting = sources.Values.Any(source => !source.Grabbed);
-                var ready = LinuxPosix.Poll(descriptors, waiting ? 50 : deniedSince.Count > 0 ? 500 : -1);
+                var ready = LinuxPosix.Poll(descriptors, waiting ? 50 : acceptDevicePath is not null ? 250 : deniedSince.Count > 0 ? 500 : -1);
                 if (stopping) break;
 
                 if (ready[0]) LinuxPosix.Drain(wake.Read);
@@ -169,7 +176,7 @@ internal sealed class LinuxKeyboardBackend : IKeyboardBackend
                     LinuxPosix.Drain(inotifyDescriptor);
                     Scan(reportDenied: false);
                 }
-                else if (deniedSince.Count > 0)
+                else if (deniedSince.Count > 0 || acceptDevicePath is not null)
                 {
                     // Retry refused devices; report the ones still refused after the grace.
                     Scan(reportDenied: false);
@@ -178,6 +185,11 @@ internal sealed class LinuxKeyboardBackend : IKeyboardBackend
                 var offset = inotifyDescriptor >= 0 ? 2 : 1;
                 for (var i = 0; i < grabbed.Count && !stopping; i++)
                 {
+                    if (acceptDevicePath is not null && !acceptDevicePath(Path.Combine(InputDirectory, grabbed[i].Node)))
+                    {
+                        RemoveSource(grabbed[i], "seat authorization changed");
+                        continue;
+                    }
                     if (ready[offset + i]) ReadSource(grabbed[i], scratch, events);
                 }
 
@@ -192,6 +204,7 @@ internal sealed class LinuxKeyboardBackend : IKeyboardBackend
             stopping = true;
             ReleaseEverything();
         }
+        finally { Stopped?.Invoke(); }
     }
 
     private void ReadSource(Source source, byte[] scratch, List<LinuxInputEvent> events)
@@ -233,6 +246,11 @@ internal sealed class LinuxKeyboardBackend : IKeyboardBackend
     {
         foreach (var source in sources.Values.Where(source => !source.Grabbed).ToList())
         {
+            if (acceptDevicePath is not null && !acceptDevicePath(Path.Combine(InputDirectory, source.Node)))
+            {
+                RemoveSource(source, "seat authorization changed");
+                continue;
+            }
             var pressed = LinuxEvdev.GetPressedKeys(source.Descriptor);
             if (pressed is null)
             {
@@ -352,6 +370,7 @@ internal sealed class LinuxKeyboardBackend : IKeyboardBackend
         if (outputSysName is not null && Directory.Exists($"/sys/class/input/{outputSysName}/{node}")) return false;
         if (name == virtualDeviceName) return false;
         if (!acceptDeviceName(name)) return false;
+        if (acceptDevicePath is not null && !acceptDevicePath(Path.Combine(InputDirectory, node))) return false;
         if (!allowVirtualDevices && IsVirtual(device)) return false;
 
         var keys = ParseBitmap(ReadSysfs($"{device}/capabilities/key"));

@@ -1,11 +1,12 @@
 namespace ZETL.KeyHelper;
 
-// Admission/order checks only; the future service executes a command only after
+// Admission/order checks only; the service executes a command only after
 // this returns true. A rejected packet or changed session ends the connection.
 internal sealed class KeyHelperConnection(KeyHelperPeer peer)
 {
     private string? sessionId;
     private uint lastRequestId;
+    private long generation;
     public bool Closed { get; private set; }
 
     public bool Accept(KeyHelperMessage message, KeyHelperSeat? seat)
@@ -14,12 +15,13 @@ internal sealed class KeyHelperConnection(KeyHelperPeer peer)
         if (!KeyHelperAuthorization.Allows(peer, seat) || !KeyHelperProtocol.IsClientMessage(message)
             || message.Id <= lastRequestId
             || (sessionId is null ? message.Kind != KeyHelperMessageKind.Hello
-                : message.Kind == KeyHelperMessageKind.Hello || sessionId != seat!.SessionId))
+                : message.Kind == KeyHelperMessageKind.Hello || sessionId != seat!.SessionId || generation != seat.Generation))
         {
             Closed = true;
             return false;
         }
         sessionId = seat!.SessionId;
+        generation = seat.Generation;
         lastRequestId = message.Id;
         return true;
     }
@@ -29,7 +31,7 @@ internal sealed class KeyHelperConnection(KeyHelperPeer peer)
     public bool Revalidate(KeyHelperSeat? seat)
     {
         if (Closed) return false;
-        if (sessionId is null || !KeyHelperAuthorization.Allows(peer, seat) || sessionId != seat!.SessionId)
+        if (sessionId is null || !KeyHelperAuthorization.Allows(peer, seat) || sessionId != seat!.SessionId || generation != seat.Generation)
             Closed = true;
         return !Closed;
     }

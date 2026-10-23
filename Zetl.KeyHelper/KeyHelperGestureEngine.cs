@@ -125,7 +125,7 @@ internal sealed class KeyHelperGestureEngine : IDisposable
         processor.RepeatSuppressionDelay = TimeSpan.FromMilliseconds(repeat);
     }
 
-    // A suspension changes interception state: the future service must stop and
+    // A suspension changes interception state: the service must stop and
     // recreate this engine at an all-keys-up boundary, not switch mid-chord.
     public void Stop()
     {

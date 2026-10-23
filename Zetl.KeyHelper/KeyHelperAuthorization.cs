@@ -1,7 +1,8 @@
 namespace ZETL.KeyHelper;
 
 internal readonly record struct KeyHelperPeer(int ProcessId, uint UserId, uint GroupId);
-internal sealed record KeyHelperSeat(string SessionId, uint UserId, bool Active, bool LocalDesktop, bool Unlocked);
+internal sealed record KeyHelperSeat(string SessionId, uint UserId, bool Active, bool LocalDesktop, bool Unlocked,
+    long Generation = 0);
 
 internal static class KeyHelperAuthorization
 {

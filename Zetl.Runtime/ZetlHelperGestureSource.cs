@@ -5,7 +5,7 @@ using ZETL.KeyHelper;
 namespace ZETL;
 
 // One instance per authenticated transport connection. No raw keyboard method
-// exists here. KH-03 supplies the socket transport and service-peer check.
+// exists here. The Unix transport checks the installed system socket's peer.
 internal sealed class ZetlHelperGestureSource(
     IZetlKeyHelperTransport transport, ChordlConfiguration configuration,
     Action<string> log, TimeSpan? acknowledgementTimeout = null) : IZetlGestureSource
@@ -44,7 +44,14 @@ internal sealed class ZetlHelperGestureSource(
             }
             callbacks = handlers;
         }
-        try { if (!transport.Start(Receive, Disconnect)) { Disconnect(); return false; } }
+        try
+        {
+            if (!transport.Start(Receive, Disconnect))
+            {
+                SetupProblem = "Cannot connect to the trusted Linux key helper. Check that the matching system service is installed and running.";
+                Disconnect(); return false;
+            }
+        }
         catch (Exception ex) { log($"Key helper connection failed: {ex.GetType().Name}."); Disconnect(); return false; }
         if (!Command(new(KeyHelperMessageKind.Hello, Value: holdDelay, Extra: repeatDelay)).GetAwaiter().GetResult())
         { Disconnect(); return false; }

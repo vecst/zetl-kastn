@@ -19,11 +19,27 @@ internal static class LinuxKeyHelperIdentity
             peer = new(credentials.ProcessId, credentials.UserId, credentials.GroupId);
             return true;
         }
+        catch (ObjectDisposedException) { return false; }
         finally
         {
             if (referenced) socket.SafeHandle.DangerousRelease();
         }
     }
+
+    // CLOCK_BOOTTIME includes suspend; Stopwatch's CLOCK_MONOTONIC does not.
+    // A connection may not survive sleep and regain authority on resume before
+    // the session watchdog gets its next scheduling opportunity.
+    public static double? ReadSuspendOffset()
+    {
+        if (!OperatingSystem.IsLinux() || clock_gettime(7, out var boot) != 0) return null;
+        return boot.Seconds * 1000.0 + boot.Nanoseconds / 1_000_000.0
+            - System.Diagnostics.Stopwatch.GetTimestamp() * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Timespec { public long Seconds; public long Nanoseconds; }
+    [DllImport("libc")]
+    private static extern int clock_gettime(int clock, out Timespec value);
 
     // Sample outside the input thread. Missing logind, unknown properties,
     // non-desktop sessions, and locked sessions never authorize a client.
