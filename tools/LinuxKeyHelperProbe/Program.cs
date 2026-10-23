@@ -110,6 +110,7 @@ static async Task CheckRouting()
     var releases = 0;
     using var engine = new KeyHelperGestureEngine(100, 33,
         (key, shift) => router!.SendChord(key, shift), queue.TryPublish, () => releases++);
+    engine.SetContext(new(KeyHelperMessageKind.SetContext, 1, 0, 500, ContextId: 1, Timestamp: 1));
     router = new LinuxKeyboardRouter(output, engine.HandleKeyEvent, _ => { });
     router.AddSource(1);
     void Key(ushort code, int value)
@@ -132,7 +133,7 @@ static async Task CheckRouting()
         && output.Keys[1] == LinuxInputEvent.Key(LinuxKeyMap.KeyV, 1)
         && Drain().Any(message => message.Kind == KeyHelperMessageKind.Tap));
     output.Keys.Clear();
-    engine.SetPastePolicy(1);
+    engine.SetContext(new(KeyHelperMessageKind.SetContext, 2, 1, 500, ContextId: 2, Timestamp: 1));
     Key(LinuxKeyMap.KeyLeftCtrl, 1); Key(LinuxKeyMap.KeyV, 1);
     Key(LinuxKeyMap.KeyV, 0); Key(LinuxKeyMap.KeyLeftCtrl, 0);
     Check("Replay paste policy suppresses the native tap", output.Keys.Count == 2
@@ -152,15 +153,28 @@ static async Task CheckRouting()
     Check("held copy reports Press/Hold/End without raw events", events.Select(message => message.Kind).SequenceEqual(
         new[] { KeyHelperMessageKind.ComboStarted, KeyHelperMessageKind.Press, KeyHelperMessageKind.Hold, KeyHelperMessageKind.ComboEnded })
         && events.All(message => message.Value == 'C' && KeyHelperProtocol.IsServerMessage(message)));
+    Check("gesture packets retain one opaque context and gesture identity",
+        events.All(message => message.ContextId == 2 && message.Timestamp > 0)
+        && events.Select(message => message.GestureId).Distinct().Count() == 1);
     Check("router releases all virtual keys", router.OutputDown.Count == 0);
     engine.Stop(); engine.Stop();
     Check("disconnect requests release once and stops interception", releases == 1 && !engine.HandleKeyEvent('C', true, false, false));
     queue = new KeyHelperEventQueue(1);
     var overloadedReleases = 0;
     using var overloaded = new KeyHelperGestureEngine(100, 33, (_, _) => true, queue.TryPublish, () => overloadedReleases++);
+    overloaded.SetContext(new(KeyHelperMessageKind.SetContext, 1, 0, 500, ContextId: 1, Timestamp: 1));
     overloaded.HandleKeyEvent(Chordl.ChordlKeys.VK_LCONTROL, true, false, false);
     overloaded.HandleKeyEvent('C', true, false, false);
     Check("queue overflow requests release without blocking input", overloadedReleases == 1);
+    var clock = Stopwatch.GetTimestamp();
+    var expiredReleases = 0;
+    using var expiring = new KeyHelperGestureEngine(100, 33, (_, _) => true, _ => true,
+        () => expiredReleases++, () => clock);
+    expiring.SetContext(new(KeyHelperMessageKind.SetContext, 1, 3, 100, ContextId: 1, Timestamp: clock));
+    clock += Stopwatch.Frequency;
+    expiring.HandleKeyEvent(Chordl.ChordlKeys.VK_LCONTROL, true, false, false);
+    Check("expired desktop context fails open and requests device release",
+        !expiring.HandleKeyEvent('V', true, false, false) && expiredReleases == 1);
 }
 
 static void Check(string label, bool success)

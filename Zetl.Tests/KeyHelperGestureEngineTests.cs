@@ -23,6 +23,7 @@ public sealed class KeyHelperGestureEngineTests
         var queue = new KeyHelperEventQueue();
         using var engine = new KeyHelperGestureEngine(353, 33, (_, _) => throw new Exception("Unexpected injection"),
             queue.TryPublish, () => { });
+        Arm(engine);
         foreach (var key in Enumerable.Range('A', 26))
         {
             Assert.False(engine.HandleKeyEvent(key, true, false, false));
@@ -50,7 +51,7 @@ public sealed class KeyHelperGestureEngineTests
         var injections = new List<(int Key, bool Shift)>();
         using var engine = new KeyHelperGestureEngine(5000, 33,
             (key, shift) => { injections.Add((key, shift)); return true; }, queue.TryPublish, () => { });
-        engine.SetPastePolicy(policy);
+        Arm(engine, policy);
         engine.HandleKeyEvent(ChordlKeys.VK_LCONTROL, true, false, false);
         if (shifted) engine.HandleKeyEvent(ChordlKeys.VK_LSHIFT, true, false, false);
         Assert.True(engine.HandleKeyEvent('V', true, false, false));
@@ -62,7 +63,8 @@ public sealed class KeyHelperGestureEngineTests
         while (queue.TryRead(out var message)) events.Add(message);
         Assert.Equal(new[] { KeyHelperMessageKind.ComboStarted, KeyHelperMessageKind.Tap, KeyHelperMessageKind.ComboEnded },
             events.Select(message => message.Kind));
-        Assert.All(events, message => Assert.Equal(shifted ? 1u : 0u, message.Flags));
+        Assert.All(events, message => Assert.Equal(shifted ? 1u : 0u, message.Flags & 1));
+        Assert.Equal(intercepted, (events.Single(message => message.Kind == KeyHelperMessageKind.Tap).Flags & 4) != 0);
     }
 
     [Fact]
@@ -78,6 +80,7 @@ public sealed class KeyHelperGestureEngineTests
                 return published;
             },
             () => { });
+        Arm(engine);
         engine.HandleKeyEvent(ChordlKeys.VK_LCONTROL, true, false, false);
         Assert.False(engine.HandleKeyEvent('C', true, false, false));
         var hold = await held.Task.WaitAsync(TimeSpan.FromSeconds(3));
@@ -99,6 +102,7 @@ public sealed class KeyHelperGestureEngineTests
         var injections = 0;
         using var engine = new KeyHelperGestureEngine(100, 33,
             (_, _) => { injections++; return true; }, queue.TryPublish, () => releases++);
+        Arm(engine);
         engine.HandleKeyEvent(ChordlKeys.VK_LCONTROL, true, false, false);
         engine.HandleKeyEvent('C', true, false, false); // Started fills queue; Press cannot enqueue.
         Assert.Equal(1, releases);
@@ -118,6 +122,7 @@ public sealed class KeyHelperGestureEngineTests
         var releases = 0;
         using var engine = new KeyHelperGestureEngine(5000, 33, (_, _) => false,
             _ => true, () => releases++);
+        Arm(engine);
         engine.HandleKeyEvent(ChordlKeys.VK_LCONTROL, true, false, false);
         engine.HandleKeyEvent('B', true, false, false);
         engine.HandleKeyEvent('B', false, true, false);
@@ -139,6 +144,7 @@ public sealed class KeyHelperGestureEngineTests
                 if (!unblock.Wait(TimeSpan.FromSeconds(3))) throw new TimeoutException();
                 return true;
             }, () => { });
+        Arm(engine);
         engine.HandleKeyEvent(ChordlKeys.VK_LCONTROL, true, false, false);
         var input = Task.Run(() => engine.HandleKeyEvent('C', true, false, false));
         Assert.True(publishing.Wait(TimeSpan.FromSeconds(3)));
@@ -156,4 +162,7 @@ public sealed class KeyHelperGestureEngineTests
         Assert.Equal(atStop, Volatile.Read(ref count));
         Assert.False(engine.HandleKeyEvent('C', false, true, false));
     }
+
+    private static void Arm(KeyHelperGestureEngine engine, int policy = 0) => engine.SetContext(
+        new(KeyHelperMessageKind.SetContext, 1, policy, 500, ContextId: 1, Timestamp: 1));
 }

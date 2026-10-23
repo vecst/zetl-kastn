@@ -20,7 +20,10 @@ public sealed record ChordlEventContext(
     ChordlDispatchMode Dispatch,
     bool ReplayShift,
     bool ShiftLane,
-    uint ClipboardSequenceNumber);
+    uint ClipboardSequenceNumber,
+    uint ComboId = 0,
+    long StartedAt = 0,
+    bool RequiresTapConfirmation = false);
 
 public sealed record ChordlConfiguration(
     Dictionary<ChordlChord, ChordlAction> Actions,

@@ -7,7 +7,7 @@ namespace ZETL;
 internal sealed class ZetlPendingShortcutRegistry
 {
     private readonly object gate = new();
-    private readonly Dictionary<(int KeyCode, bool Shifted), ZetlPendingShortcut> pending = new();
+    private readonly Dictionary<(int KeyCode, bool Shifted, uint ComboId), ZetlPendingShortcut> pending = new();
 
     public ZetlPendingShortcut Register(
         int keyCode,
@@ -24,16 +24,27 @@ internal sealed class ZetlPendingShortcutRegistry
         int keyCode,
         bool shifted,
         uint clipboardSequenceNumber,
-        Lazy<ZetlCaptureOrigin?> deferredCaptureOrigin)
+        Lazy<ZetlCaptureOrigin?> deferredCaptureOrigin,
+        uint comboId = 0,
+        bool requireTapConfirmation = false)
     {
         var shortcut = new ZetlPendingShortcut(
             keyCode,
             shifted,
             clipboardSequenceNumber,
-            deferredCaptureOrigin: deferredCaptureOrigin);
+            deferredCaptureOrigin: deferredCaptureOrigin)
+        {
+            RequiresTapConfirmation = requireTapConfirmation
+        };
         lock (gate)
         {
-            pending[(keyCode, shifted)] = shortcut;
+            pending[(keyCode, shifted, comboId)] = shortcut;
+            if (pending.Count > 64)
+            {
+                var oldest = pending.First();
+                pending.Remove(oldest.Key);
+                oldest.Value.Cancel();
+            }
         }
 
         return shortcut;
@@ -41,28 +52,33 @@ internal sealed class ZetlPendingShortcutRegistry
 
     // The key's combo ended without a hold, so its pending copy is a tap. Both
     // lanes: Shift can change while the key is down.
-    public void ConfirmTap(int keyCode)
+    public void ConfirmTap(int keyCode, uint comboId = 0)
     {
         lock (gate)
         {
-            foreach (var shifted in (bool[])[false, true])
+            foreach (var key in pending.Keys.Where(key => key.KeyCode == keyCode
+                && (comboId == 0 || key.ComboId == comboId)).ToArray())
             {
-                if (pending.TryGetValue((keyCode, shifted), out var shortcut)) shortcut.ConfirmTap();
+                pending[key].ConfirmTap();
+                pending.Remove(key);
             }
         }
     }
 
-    public ZetlPendingShortcut? Claim(int keyCode, bool shifted)
+    public ZetlPendingShortcut? Claim(int keyCode, bool shifted, uint comboId = 0)
     {
         lock (gate)
         {
-            if (!pending.Remove((keyCode, shifted), out var shortcut))
+            ZetlPendingShortcut? result = null;
+            foreach (var key in pending.Keys.Where(key => key.KeyCode == keyCode
+                && (comboId == 0 ? key.Shifted == shifted && key.ComboId == 0 : key.ComboId == comboId)).ToArray())
             {
-                return null;
+                var shortcut = pending[key];
+                pending.Remove(key);
+                shortcut.Cancel();
+                result ??= shortcut;
             }
-
-            shortcut.Cancel();
-            return shortcut;
+            return result;
         }
     }
 }
@@ -103,6 +119,7 @@ internal sealed class ZetlPendingShortcut
     }
 
     public int KeyCode { get; }
+    public bool RequiresTapConfirmation { get; init; }
 
     public bool ShiftLane { get; }
 
@@ -181,6 +198,7 @@ internal sealed class ZetlPendingShortcut
         {
             cancelled = true;
         }
+        tapConfirmed.TrySetResult();
     }
 
     public ZetlClipboardCaptureSnapshot? GetObservedClipboardContent()

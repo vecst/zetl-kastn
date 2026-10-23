@@ -8,6 +8,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Chordl\Chordl.csproj" />
     <InternalsVisibleTo Include="Zetl.Tests" />
+    <InternalsVisibleTo Include="Zetl.Runtime" />
     <InternalsVisibleTo Include="LinuxKeyHelperProbe" />
   </ItemGroup>
 </Project>

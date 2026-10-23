@@ -27,7 +27,7 @@ public sealed class KeyHelperAuthorizationTests
         var connection = new KeyHelperConnection(Peer);
         Assert.True(connection.Accept(new(KeyHelperMessageKind.Hello, 1, 353, 33), Seat));
         Assert.True(connection.Accept(new(KeyHelperMessageKind.SendChord, 2, 'V'), Seat));
-        Assert.True(connection.Accept(new(KeyHelperMessageKind.SetPastePolicy, 3, 2), Seat));
+        Assert.True(connection.Accept(new(KeyHelperMessageKind.SetContext, 3, 2, 250, ContextId: 1, Timestamp: 1), Seat));
         Assert.True(connection.Accept(new(KeyHelperMessageKind.SetSuspended, 4, 1), Seat));
         Assert.True(connection.Accept(new(KeyHelperMessageKind.Ping, 5), Seat));
         Assert.True(connection.Revalidate(Seat));
@@ -70,7 +70,7 @@ public sealed class KeyHelperAuthorizationTests
     public void QueueRejectsOverloadCompletionAndClientCommands()
     {
         var queue = new KeyHelperEventQueue(2);
-        var message = new KeyHelperMessage(KeyHelperMessageKind.Hold, 1, 'C');
+        var message = new KeyHelperMessage(KeyHelperMessageKind.Hold, 1, 'C', GestureId: 1, ContextId: 1, Timestamp: 1);
         Assert.False(queue.TryPublish(new(KeyHelperMessageKind.SendChord, 1, 'C')));
         Assert.True(queue.TryPublish(message));
         Assert.True(queue.TryPublish(message with { Id = 2 }));

@@ -10,7 +10,7 @@ internal sealed class ZetlShortcutCoordinator
     private readonly SemaphoreSlim replayClipboardGate = new(1, 1);
     private readonly ZetlReplayLaneLifecycle replayLanes = new();
     private readonly ZetlStateStore store;
-    private readonly IKeyboardBackend keyboard;
+    private readonly IZetlChordSender keyboard;
     private readonly IClipboard clipboard;
     private readonly ZetlReplayClipboardSession replayClipboard;
     private readonly IZetlDispatcher dispatcher;
@@ -38,7 +38,7 @@ internal sealed class ZetlShortcutCoordinator
 
     public ZetlShortcutCoordinator(
         ZetlStateStore store,
-        IKeyboardBackend keyboard,
+        IZetlChordSender keyboard,
         IClipboard clipboard,
         IZetlDispatcher dispatcher,
         IZetlDelay delay,
@@ -110,7 +110,9 @@ internal sealed class ZetlShortcutCoordinator
             context.KeyCode,
             context.ShiftLane,
             context.ClipboardSequenceNumber,
-            deferredCaptureOrigin: captureOrigin ?? new Lazy<ZetlCaptureOrigin?>((ZetlCaptureOrigin?)null));
+            deferredCaptureOrigin: captureOrigin ?? new Lazy<ZetlCaptureOrigin?>((ZetlCaptureOrigin?)null),
+            comboId: context.ComboId,
+            requireTapConfirmation: context.RequiresTapConfirmation);
         passThrough.NoteActivity(context.ShiftLane);
 
         await Task.Run(() => Task.WhenAll(
@@ -121,16 +123,17 @@ internal sealed class ZetlShortcutCoordinator
     // Called on the keyboard thread when a combo ends without a hold: only
     // completes a task, so it never holds up the key.
     public void ConfirmTap(int keyCode) => pendingShortcuts.ConfirmTap(keyCode);
+    public void ConfirmTap(ChordlEventContext context) => pendingShortcuts.ConfirmTap(context.KeyCode, context.ComboId);
 
-    public ZetlPendingShortcut? CancelPending(int keyCode, bool shifted)
+    public ZetlPendingShortcut? CancelPending(int keyCode, bool shifted, uint comboId = 0)
     {
-        return pendingShortcuts.Claim(keyCode, shifted);
+        return pendingShortcuts.Claim(keyCode, shifted, comboId);
     }
 
     public ZetlPendingShortcut? ClaimPendingForHold(
         ChordlEventContext context)
     {
-        return CancelPending(context.KeyCode, context.ShiftLane);
+        return CancelPending(context.KeyCode, context.ShiftLane, context.ComboId);
     }
 
     // A tapped paste: Replay pastes the next queued item instead; otherwise the
@@ -169,13 +172,26 @@ internal sealed class ZetlShortcutCoordinator
             return true;
         }
 
+        ObserveNativePaste(context);
+        return false;
+    }
+
+    public bool NeedsPasteInterception(bool shifted) => replayLanes.IsRestoring(shifted)
+        || (store.GetActiveBucket(shifted) is { } bucket && ZetlStateRules.IsReplayBucket(bucket))
+        || replayClipboard.HasPendingRestore(shifted);
+
+    // A helper already replayed this tap natively. Never consume a Replay item
+    // or inject a second paste even if app state changed after its cached policy.
+    public void ObserveNativePaste(ChordlEventContext context)
+    {
+        var shiftLane = context.ShiftLane;
+        if (NeedsPasteInterception(shiftLane)) return;
         passThrough.NoteActivity(shiftLane);
         if (IsPassThroughOn(shiftLane))
         {
             ZetlAsync.RunLogged(() => HandlePassThroughTapAsync(shiftLane), "pass-through paste", log);
         }
 
-        return false;
     }
 
     // Whether a pasted copy on this lane passes through right now, and whether
@@ -798,7 +814,10 @@ internal sealed class ZetlShortcutCoordinator
         // A copy is captured once it can't become a hold: when the key comes up
         // (most taps, well before the threshold), or once the threshold passes
         // without a hold claiming it.
-        await Task.WhenAny(delay.WaitAsync(holdDelay + TimeSpan.FromMilliseconds(25)), pending.TapConfirmed);
+        if (pending.RequiresTapConfirmation)
+            await pending.TapConfirmed;
+        else
+            await Task.WhenAny(delay.WaitAsync(holdDelay + TimeSpan.FromMilliseconds(25)), pending.TapConfirmed);
         if (pending.Cancelled)
         {
             return;

@@ -10,7 +10,7 @@ Implemented as a foundation, **not an installed service or app migration**.
 
 - `Zetl.KeyHelper` depends only on Chordl. No Avalonia, clipboard, user state,
   plugin loading, or user-supplied configuration loader is reachable here.
-- A versioned 24-byte protocol carries Hello, cached paste policy, allowlisted
+- The initial versioned 24-byte protocol carries Hello, cached paste policy, allowlisted
   Ctrl-chord injection, suspension requests, Ping, results, and gesture events.
   There are no raw key up/down messages, text payloads, paths, executable names,
   arbitrary key subscriptions, or client-supplied identity fields.
@@ -71,6 +71,16 @@ each supported desktop, not an assumption that it is a universal lock detector.
 
 ## KH-02: Gesture-level app integration
 
+Implemented October 23, 2026. The app now consumes `IZetlGestureSource` while
+injection is the independent `IZetlChordSender` contract. `ZetlLocalGestureSource`
+keeps the existing raw backend and Chordl processor together; Windows retains
+its native hook and synchronous tap decision. `ZetlHelperGestureSource` consumes
+only gesture messages and can be supplied to the host without a raw backend.
+The normal Linux factory still selects the existing in-process backend until
+KH-03 supplies the authenticated socket transport and device-owning service.
+
+The following design gates are implemented and covered by the tests below:
+
 - Add an explicit gesture-source seam. `IKeyboardBackend.Start` currently
   sends raw key events into the desktop Chordl processor; implementing that
   contract by forwarding remote raw events would defeat the security goal.
@@ -89,6 +99,72 @@ each supported desktop, not an assumption that it is a universal lock detector.
   and successful/failed injection acknowledgements through this seam.
 - Gate on the existing copy/cut, Replay, Compose, pass-through, focus, and
   tutorial regressions, plus helper-driven equivalents. Windows keeps its hook.
+
+### Protocol and workflow decisions
+
+- Draft protocol **v2 is 40 bytes**, superseding KH-01's initial v1 format.
+  It adds a physical-combo id, opaque desktop-context id, and monotonic start
+  timestamp. Shift changes restart the hold counter without replacing the
+  original copy's context or combo identity. A delayed Hold arriving after End
+  remains associated with its original copy rather than a newer press.
+- The desktop samples clipboard-generation, lazy capture origin, foreground
+  target, focus policy, and measurement state before publishing a context.
+  Only its opaque id, timestamp, lease, policy bits, and measurement flag cross
+  into the helper. Clipboard tokens, clipboard content, and foreground metadata
+  stay inside Zetl. Explicitly unknown foreground targets remain unknown.
+- Context refresh runs every 50 ms with a 250 ms helper lease. On receipt of a
+  gesture, the desktop uses the newest locally observed snapshot that predates
+  the helper's key-down timestamp, never a token read after the copy happened.
+  Both peers must run on the same Linux machine/monotonic clock. Unknown ids,
+  invalid ordering, or context older than 500 ms at key-down end the connection.
+  This fixes delayed-notification loss; sampling is **not** an atomic transaction
+  with clipboard ownership. Real-device clipboard/focus timing remains a
+  KH-03/KH-05 gate, including changes between a sample and the physical key.
+- Native tap replay remains inside the helper. A Tap explicitly reports whether
+  the helper intercepted it. If it did and the current app/focus policy declines
+  the action, Zetl sends exactly one acknowledged native chord. If the helper
+  already replayed it, Zetl can observe pass-through but cannot consume a newly
+  activated Replay queue or inject another paste. Stale policy favors native
+  behavior rather than consuming a note twice.
+- Expired context cannot arm a new gesture: it requests device release. The
+  service must recreate/re-arm at an all-keys-up boundary. A fresh context does
+  not revive the stopped engine over a held key. Authorization/revocation is
+  independent of this freshness lease and still belongs to the service.
+- Remote automatic capture waits for an explicit tap confirmation. A local
+  timeout cannot turn a delayed Hold notification into an automatic capture.
+  Pending captures are correlated by combo id, can follow a Shift change, and
+  are removed on confirmed tap/claim. Completed taps do not retain picture
+  snapshots in a gesture history. Disconnect cancels unresolved gestures.
+- Replies correlate with their own request ids. Injection completes only on
+  the service's actual result; refusal returns false, and a missing reply ends
+  the connection. At most 32 requests, 256 metadata samples, and 64 unresolved
+  gestures are retained. The transport must enqueue without blocking and close
+  without joining its own callback thread; KH-03 implements that transport.
+- Timing changes have an explicit command. Start reports the helper's effective
+  hold threshold, End reports physical elapsed time for calibration, and
+  `HoldCounterStopped` ends progress when Ctrl is released before a TapOnly
+  target's key-up. Calibration/tutorial measurement suppress capture and Replay
+  while preserving native taps. Existing app pause-through-measurement behavior
+  is supported; device suspension/re-arm is KH-03's lifecycle operation.
+- Edited shortcut bindings outside the helper's fixed twenty are rejected with
+  setup guidance. Hold-action routing remains editable in the desktop. There is
+  no silent fallback that grants the helper arbitrary subscriptions.
+
+### Validation
+
+- 35 new cases, including four copy/cut/lane combinations, delayed notifications
+  and holds, private copies, changing Shift, stale focus/Replay policy, real
+  injection refusal/timeout, Compose, pass-through, popup holds, measurement,
+  hotkey compatibility, leases, local-adapter parity, and early Ctrl release.
+- The 66 helper/source tests pass on Windows and AerynOS. The full Windows
+  Release suite passes **1,940 tests, 23 existing skips, zero failures**.
+- Protocol-v2 NativeAOT compilation on AerynOS has no AOT/trim warnings; all 20
+  no-device Unix-socket/router checks pass. The local test transport encodes and
+  decodes real protocol packets but intentionally has no physical-device mode.
+- Reports and logs: ignored `artifacts/test-results/key-helper-kh02/` and
+  `artifacts/analysis/key-helper-kh02/`; remote build
+  `/tmp/zetl-key-helper-kh02.cStRHI`. Neither installed app nor keyboard/device
+  permissions changed. Privileged service installation is still KH-04.
 
 ## KH-03: Device-owning service
 

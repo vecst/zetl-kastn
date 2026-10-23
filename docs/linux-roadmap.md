@@ -273,8 +273,10 @@ the open-source release. The `input` group stays as the simple path until then.
 
 Implementation batches and validation are tracked in
 [`linux-key-helper-worklist.md`](linux-key-helper-worklist.md). KH-01 establishes
-the tested protocol/authorization boundary and a NativeAOT harness on Aeryn;
-the service, app integration, and permission migration are still pending.
+the tested protocol/authorization boundary and a NativeAOT harness on Aeryn.
+KH-02 adds the app's gesture-source interface, correlated copy/hold context,
+cached paste policy, and acknowledged injection. The device-owning service,
+normal Linux backend switch, and permission migration are still pending.
 
 The problem: membership in `input` (and the udev rule on `/dev/uinput`) lets
 every process the user runs read every keystroke and inject keys, not only

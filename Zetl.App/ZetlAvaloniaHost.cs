@@ -40,7 +40,7 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
     private readonly ZetlLatencyStats keyEventLatency = new("key event");
     private readonly ZetlLatencyStats holdLatency = new("hold to popup");
     private readonly DispatcherTimer latencySummaryTimer;
-    private readonly IKeyboardBackend keyboard;
+    private readonly IZetlGestureSource gestures;
     private readonly IClipboard clipboard;
     private readonly IImageUrlResolver imageUrlResolver;
     private readonly ZetlShortcutCoordinator coordinator;
@@ -58,7 +58,6 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
     // The combo in progress, stamped on the hook thread when it starts.
     private long comboStartedAt;
     private ChordlEventContext? comboContext;
-    private readonly ChordlProcessor? processor;
     private readonly ZetlTrayController tray;
     private readonly ZetlThemeManager themeManager;
     private readonly ICaptureOriginProvider captureOriginProvider;
@@ -78,7 +77,8 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
     public ZetlAvaloniaHost(
         Application application,
         IClassicDesktopStyleApplicationLifetime desktop,
-        string? dataDirectory = null)
+        string? dataDirectory = null,
+        IZetlGestureSource? gestureSource = null)
     {
         this.desktop = desktop;
         desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -134,17 +134,21 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
 
         notifications = new AvaloniaNotificationService(activityLog, Log);
         controlServer = new ZetlControlServer(OnControlRequest, Log);
-        keyboard = ZetlPlatformServices.CreateKeyboard(
-            Log,
-            allowInjectedInputForTesting);
         clipboard = ZetlPlatformServices.CreateClipboard(Log);
         imageUrlResolver = new ZetlImageUrlResolver(Log,
             () => TimeSpan.FromSeconds(settingsStore.Settings.DownloadTimeoutSeconds));
         var config = LoadChordlConfiguration(out var configMessage);
         configuredKeyCodes.UnionWith(config.ConfiguredKeyCodes);
+        if (gestureSource is null)
+        {
+            var rawKeyboard = ZetlPlatformServices.CreateKeyboard(Log, allowInjectedInputForTesting);
+            gestureSource = new ZetlLocalGestureSource(rawKeyboard, config, clipboard.GetChangeToken, Log,
+                handle => rawKeyboard.Start((key, down, up, repeat) => TimedHandleKeyEvent(handle, key, down, up, repeat)));
+        }
+        gestures = gestureSource;
         coordinator = new ZetlShortcutCoordinator(
             store,
-            keyboard,
+            gestures,
             clipboard,
             this,
             new SystemZetlDelay(),
@@ -158,6 +162,7 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
             ZetlShellFileView.HasFocus,
             () => (ZetlOwnWindow)ZetlWindowTag.ReadForeground());
         coordinator.RegisterActions(router);
+        gestures.SetContextProvider(CaptureHelperPolicy);
 
         ApplySettings();
         try
@@ -177,24 +182,6 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
         store.ConsolidateDefaultProject(shifted: true);
         store.ClearActiveProject();
         store.ClearActiveProject(shifted: true);
-
-        var repeatSuppressionDelay = TimeSpan.FromMilliseconds(settingsStore.Settings.RepeatSuppressionDelayMs);
-        var holdDelay = TimeSpan.FromMilliseconds(settingsStore.Settings.HoldDelayMs);
-
-        processor = new ChordlProcessor(
-            config.Actions,
-            config.ConfiguredKeyCodes,
-            repeatSuppressionDelay,
-            holdDelay,
-            DispatchOriginalAction,
-            OnPhysicalShortcutPassedThrough,
-            // While the hold lab measures, taps go through untouched.
-            context => measurer is null && router.OnTap(context),
-            OnHoldDetected,
-            Log,
-            clipboard.GetChangeToken,
-            OnComboStarted,
-            OnComboEnded);
 
         tray = new ZetlTrayController(store, coordinator, MenuCommands(),
             () => ShowBoard(shifted: false), Log);
@@ -239,10 +226,20 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
                 + "--data-dir.");
         }
 
-        if (!keyboard.Start(TimedHandleKeyEvent))
+        if (!gestures.Start(new(OnComboStarted, OnPhysicalShortcutPassedThrough,
+            context => measurer is null && router.OnTap(context), OnHoldDetected, OnComboEnded,
+            context =>
+            {
+                if (measurer is null && router.Resolve(ZetlGestureKind.Tap, context.KeyCode) == ZetlGestureActions.PasteQueue)
+                    coordinator.ObserveNativePaste(context);
+            }, context =>
+            {
+                coordinator.CancelPending(context.KeyCode, context.ShiftLane, context.ComboId);
+                Dispatcher.UIThread.Post(() => holdIndicator.End(false));
+            }, (_, held) => Dispatcher.UIThread.Post(() => holdIndicator.End(held)))))
         {
             shortcutsOff = true;
-            var problem = keyboard.SetupProblem ?? (OperatingSystem.IsWindows()
+            var problem = gestures.SetupProblem ?? (OperatingSystem.IsWindows()
                 ? "Zetl couldn't install its keyboard hook. Restarting Zetl usually fixes this."
                 : "Zetl couldn't take the keyboard. The diagnostics log names the keyboard and what access is missing.");
             Log($"Shortcuts are off: {problem}");
@@ -301,8 +298,7 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
 
         tray.Dispose();
         notifications.Dispose();
-        processor?.Dispose();
-        keyboard.Dispose();
+        gestures.Dispose();
         (clipboard as IDisposable)?.Dispose();
         diagnostics.Dispose();
     }
@@ -418,7 +414,8 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
     // The keyboard hook's call into Chordl, timed. This is the path that must
     // stay instant, so recording is a few interlocked operations and only an
     // unusually slow event is logged individually.
-    private bool TimedHandleKeyEvent(int virtualKey, bool keyDown, bool keyUp, bool isRepeat)
+    private bool TimedHandleKeyEvent(Func<int, bool, bool, bool, bool> handle,
+        int virtualKey, bool keyDown, bool keyUp, bool isRepeat)
     {
         var started = Stopwatch.GetTimestamp();
         try
@@ -431,12 +428,12 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
                     || ChordlKeys.IsShiftKey(virtualKey)))
             {
                 ZetlTrace.Write($"key vk=0x{virtualKey:X2} {(keyDown ? "down" : "up")}{(isRepeat ? " repeat" : "")} begin");
-                var handled = processor!.HandleKeyEvent(virtualKey, keyDown, keyUp, isRepeat);
+                var handled = handle(virtualKey, keyDown, keyUp, isRepeat);
                 ZetlTrace.Write($"key vk=0x{virtualKey:X2} end handled={handled}");
                 return handled;
             }
 
-            return processor!.HandleKeyEvent(virtualKey, keyDown, keyUp, isRepeat);
+            return handle(virtualKey, keyDown, keyUp, isRepeat);
         }
         finally
         {
@@ -463,9 +460,9 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
 
     // Chordl's combo lifetime, for the hold indicator. These run on the keyboard
     // hook thread under Chordl's lock, so they only stamp the time and post.
-    private void OnComboStarted(ChordlEventContext context)
+    private void OnComboStarted(ChordlEventContext context, TimeSpan? holdDelay = null)
     {
-        var started = Stopwatch.GetTimestamp();
+        var started = context.StartedAt > 0 ? context.StartedAt : Stopwatch.GetTimestamp();
         comboStartedAt = started;
         comboContext = context;
         if (measurer is not null)
@@ -477,15 +474,16 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
         Dispatcher.UIThread.Post(() => holdIndicator.Start(
             context.Name,
             started,
-            TimeSpan.FromMilliseconds(settingsStore.Settings.HoldDelayMs),
+            holdDelay ?? TimeSpan.FromMilliseconds(settingsStore.Settings.HoldDelayMs),
             HoldActionLabel(context)));
     }
 
-    private void OnComboEnded(bool held)
+    private void OnComboEnded(ChordlEventContext? endedContext, bool held, TimeSpan? duration)
     {
+        if (endedContext is not null) comboContext = endedContext;
         if (!held && comboContext is { } ended)
         {
-            coordinator.ConfirmTap(ended.KeyCode);
+            coordinator.ConfirmTap(ended);
         }
 
         if (measurer is { } timing)
@@ -493,7 +491,7 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
             // Time plain Ctrl+C presses, key down to release, for the measurer.
             if (comboContext is { KeyCode: ChordlKeys.VK_C, ShiftLane: false })
             {
-                var pressed = Stopwatch.GetElapsedTime(comboStartedAt).TotalMilliseconds;
+                var pressed = (duration ?? Stopwatch.GetElapsedTime(comboStartedAt)).TotalMilliseconds;
                 Dispatcher.UIThread.Post(() => timing.RecordPress(pressed));
             }
 
@@ -515,7 +513,7 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
 
         var lab = new ZetlHoldLabWindow(settingsStore.Settings.HoldDelayMs, ApplyHoldDelay, Log);
         holdLab = lab;
-        measurer = lab.Panel;
+        SetMeasurer(lab.Panel);
         try
         {
             await ShowUntilClosedAsync(lab);
@@ -525,7 +523,7 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
             holdLab = null;
             if (measurer == lab.Panel)
             {
-                measurer = null;
+                SetMeasurer(null);
             }
         }
     }
@@ -558,7 +556,7 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
                 settingsStore.Save();
                 ApplySettings();
             },
-            panel => measurer = panel,
+            SetMeasurer,
             () =>
             {
                 settingsStore.Settings.TutorialState = ZetlTutorialState.Completed;
@@ -573,7 +571,7 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
         finally
         {
             tutorial = null;
-            measurer = null;
+            SetMeasurer(null);
             // Closing before the last hold counts as skipping, unless an
             // earlier run already completed it. Either way first run is over.
             if (settingsStore.Settings.TutorialState != ZetlTutorialState.Completed)
@@ -599,7 +597,26 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
                 .FirstOrDefault(choice => choice.Id == actionId)?.Label;
     }
 
-    private void OnHoldDetected(ChordlEventContext context)
+    private void SetMeasurer(IZetlPressMeasurer? value)
+    {
+        measurer = value;
+        gestures.RefreshContext();
+    }
+
+    private ZetlHelperPolicy CaptureHelperPolicy()
+    {
+        var detail = settingsStore.Settings.CaptureOriginDetail;
+        var originTarget = captureOriginProvider.CaptureTarget(detail);
+        var origin = new Lazy<ZetlCaptureOrigin?>(() => originTarget is null ? null
+            : captureOriginProvider.Describe(originTarget, detail));
+        var canIntercept = measurer is null
+            && router.Resolve(ZetlGestureKind.Tap, ChordlKeys.VK_V) == ZetlGestureActions.PasteQueue;
+        var lanes = canIntercept ? (coordinator.NeedsPasteInterception(false) ? 1 : 0)
+            | (coordinator.NeedsPasteInterception(true) ? 2 : 0) : 0;
+        return new(new(clipboard.GetChangeToken(), origin, ZetlForegroundService.CaptureTarget()), lanes, measurer is not null);
+    }
+
+    private void OnHoldDetected(ChordlEventContext context, ZetlGestureCaptureContext? capture = null)
     {
         if (measurer is not null)
         {
@@ -611,8 +628,8 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
         var holdStarted = Stopwatch.GetTimestamp();
         Dispatcher.UIThread.Post(holdIndicator.Complete);
         var pending = coordinator.ClaimPendingForHold(context);
-        var target = TakeShortcutTarget(context.KeyCode)
-            ?? ZetlForegroundService.CaptureTarget();
+        var target = capture is not null ? capture.ForegroundTarget
+            : TakeShortcutTarget(context.KeyCode) ?? ZetlForegroundService.CaptureTarget();
         Log($"{context.Name} hold target: {ZetlForegroundService.DescribeTarget(target)}.");
         Dispatcher.UIThread.Post(() => ZetlAsync.RunLogged(
             () => HandleHoldAsync(context, target, pending, holdStarted),
@@ -620,7 +637,7 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
             Log));
     }
 
-    private void OnPhysicalShortcutPassedThrough(ChordlEventContext context)
+    private void OnPhysicalShortcutPassedThrough(ChordlEventContext context, ZetlGestureCaptureContext? capture = null)
     {
         if (measurer is not null)
         {
@@ -634,15 +651,15 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
             // application name resolves later, when a capture first needs it.
             var detail = settingsStore.Settings.CaptureOriginDetail;
             ZetlTrace.Write("press: capture target begin");
-            var originTarget = captureOriginProvider.CaptureTarget(detail);
+            var originTarget = capture is null ? captureOriginProvider.CaptureTarget(detail) : null;
             ZetlTrace.Write("press: capture target end");
-            var captureOrigin = new Lazy<ZetlCaptureOrigin?>(() => originTarget is null
+            var captureOrigin = capture?.Origin ?? new Lazy<ZetlCaptureOrigin?>(() => originTarget is null
                 ? null
                 : captureOriginProvider.Describe(originTarget, detail));
-            var target = ZetlForegroundService.CaptureTarget();
-            lock (shortcutTargetsGate)
+            var target = capture is null ? ZetlForegroundService.CaptureTarget() : capture.ForegroundTarget;
+            if (capture is null)
             {
-                shortcutTargets[context.KeyCode] = target;
+                lock (shortcutTargetsGate) shortcutTargets[context.KeyCode] = target;
             }
 
             Log($"{context.Name} keydown target: {ZetlForegroundService.DescribeTarget(target)}.");
@@ -1003,11 +1020,8 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
             undoStack.Capacity = settingsStore.Settings.MaxUndoActions;
             undoStack.Truncate();
         }
-        if (processor is not null)
-        {
-            processor.RepeatSuppressionDelay = TimeSpan.FromMilliseconds(settingsStore.Settings.RepeatSuppressionDelayMs);
-            processor.HoldDelay = TimeSpan.FromMilliseconds(settingsStore.Settings.HoldDelayMs);
-        }
+        gestures.UpdateTiming(settingsStore.Settings.HoldDelayMs, settingsStore.Settings.RepeatSuppressionDelayMs);
+        gestures.RefreshContext();
     }
 
     private void ApplyStartAtLogin(bool wanted)
@@ -1049,23 +1063,6 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
         {
             Log($"Log note flush failed: {ex.Message}");
         }
-    }
-
-    private void DispatchOriginalAction(
-        int virtualKey,
-        bool includeShift,
-        bool restoreCtrl,
-        bool restoreShift)
-    {
-        // This runs on the keyboard hook thread, so don't await: queue the chord
-        // and log the real injection result via a continuation off the hook.
-        var combo = ChordlKeys.FormatComboName(virtualKey, includeShift);
-        _ = keyboard.SendChord(virtualKey, includeShift, restoreCtrl, restoreShift)
-            .ContinueWith(
-                task => Log(task.Status == TaskStatus.RanToCompletion && task.Result
-                    ? $"Sent synthetic {combo}."
-                    : $"Failed to send synthetic {combo}."),
-                TaskScheduler.Default);
     }
 
     private static ChordlConfiguration LoadChordlConfiguration(

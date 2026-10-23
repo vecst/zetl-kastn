@@ -21,6 +21,10 @@ public sealed class ChordlProcessor : IDisposable
     // thread under the processor's lock, so they must only hand off.
     private readonly Action<ChordlEventContext>? comboStarted;
     private readonly Action<bool>? comboEnded;
+    private readonly Action<ChordlEventContext, bool, TimeSpan>? comboCompleted;
+    private readonly Action<ChordlEventContext, bool>? holdCounterStopped;
+    private uint nextComboId;
+    private uint comboId;
     private readonly TimeSpan postCtrlReleaseSuppression = TimeSpan.FromMilliseconds(400);
     private readonly HashSet<int> pressedShiftKeys = [];
 
@@ -48,7 +52,9 @@ public sealed class ChordlProcessor : IDisposable
         Action<string> logEvent,
         Func<uint> getClipboardSequenceNumber,
         Action<ChordlEventContext>? comboStarted = null,
-        Action<bool>? comboEnded = null)
+        Action<bool>? comboEnded = null,
+        Action<ChordlEventContext, bool, TimeSpan>? comboCompleted = null,
+        Action<ChordlEventContext, bool>? holdCounterStopped = null)
     {
         this.actions = actions;
         this.configuredKeyCodes = configuredKeyCodes;
@@ -62,6 +68,8 @@ public sealed class ChordlProcessor : IDisposable
         this.getClipboardSequenceNumber = getClipboardSequenceNumber;
         this.comboStarted = comboStarted;
         this.comboEnded = comboEnded;
+        this.comboCompleted = comboCompleted;
+        this.holdCounterStopped = holdCounterStopped;
     }
 
     public bool HandleKeyEvent(int vkCode, bool isKeyDown, bool isKeyUp)
@@ -98,6 +106,7 @@ public sealed class ChordlProcessor : IDisposable
                         logEvent($"{activeComboName} Ctrl released before target key; waiting for tap key-up.");
                         // No hold can fire any more; the combo only awaits its tap.
                         comboEnded?.Invoke(holdDetected);
+                        holdCounterStopped?.Invoke(CreateContext(), holdDetected);
                     }
                     else
                     {
@@ -213,6 +222,8 @@ public sealed class ChordlProcessor : IDisposable
                 }
 
                 comboCandidateActive = true;
+                if (++nextComboId == 0) ++nextComboId;
+                comboId = nextComboId;
                 holdDetected = false;
                 comboStartedAt = now;
                 StartHoldTimer();
@@ -365,7 +376,9 @@ public sealed class ChordlProcessor : IDisposable
             activeAction?.Dispatch ?? ChordlDispatchMode.None,
             activeAction?.ReplayShift ?? false,
             shiftDown,
-            getClipboardSequenceNumber());
+            getClipboardSequenceNumber(),
+            comboId,
+            comboStartedAt);
     }
 
     private void ResetCombo()
@@ -374,6 +387,7 @@ public sealed class ChordlProcessor : IDisposable
         {
             logEvent($"{activeComboName} combo ended.");
             comboEnded?.Invoke(holdDetected);
+            comboCompleted?.Invoke(CreateContext(), holdDetected, Stopwatch.GetElapsedTime(comboStartedAt));
         }
 
         activeKeyCode = 0;

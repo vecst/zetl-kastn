@@ -2,12 +2,13 @@ namespace ZETL;
 
 /// <summary>
 /// The platform's global keyboard interception plus synthetic replay. Windows
-/// uses a low-level hook and SendInput; a Linux backend will use evdev (grab and
-/// read) and uinput. Chordl's processor sits above this on every platform: raw
+/// uses a low-level hook and SendInput; Linux uses evdev (grab and read) and
+/// uinput. Local Chordl adapters consume this interface: raw
 /// key events flow in, its suppress decision flows back out, and replayed chords
 /// flow through <see cref="SendChord"/> / <see cref="SendPaste"/>.
+/// A remote gesture source implements IZetlChordSender without this raw API.
 /// </summary>
-internal interface IKeyboardBackend : IDisposable
+internal interface IKeyboardBackend : IZetlChordSender, IDisposable
 {
     /// <summary>
     /// Install the interception. Every raw key event is passed to
@@ -26,19 +27,13 @@ internal interface IKeyboardBackend : IDisposable
     /// </summary>
     string? SetupProblem => null;
 
-    /// <summary>
-    /// Replay a Ctrl[+Shift]+&lt;key&gt; chord into the foreground app -- used to
-    /// pass a tapped shortcut through and by Zetl to send paste. The returned
-    /// task completes with the actual injection result (true only once the
-    /// platform accepted the synthetic input), so callers that must not act on a
-    /// paste that never landed -- e.g. consuming a replay note -- can await it.
-    /// Backends may queue the work; the task completes when it actually runs.
-    /// </summary>
-    Task<bool> SendChord(int vkCode, bool includeShift, bool restoreCtrl, bool restoreShift);
+}
 
-    /// <summary>
-    /// Replay a plain Ctrl+V paste into the foreground app. The returned task
-    /// completes with the real injection result; see <see cref="SendChord"/>.
-    /// </summary>
+// Injection is independent of raw interception. A helper-backed source can
+// implement this contract without exposing an individual key event to Zetl.
+internal interface IZetlChordSender
+{
+    // Complete with the actual injection result, not merely a queued request.
+    Task<bool> SendChord(int vkCode, bool includeShift, bool restoreCtrl, bool restoreShift);
     Task<bool> SendPaste();
 }

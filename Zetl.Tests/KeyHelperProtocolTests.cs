@@ -12,20 +12,22 @@ public sealed class KeyHelperProtocolTests
         KeyHelperMessage[] messages =
         [
             new(KeyHelperMessageKind.Hello, 1, 353, 33),
-            new(KeyHelperMessageKind.SetPastePolicy, 2, 3),
+            new(KeyHelperMessageKind.SetContext, 2, 3, 250, ContextId: 1, Timestamp: 1),
             new(KeyHelperMessageKind.SendChord, 3, 'V', Flags: 1),
             new(KeyHelperMessageKind.SetSuspended, 4, 1),
             new(KeyHelperMessageKind.Ping, 5), new(KeyHelperMessageKind.Ready, 1),
-            new(KeyHelperMessageKind.ComboStarted, 1, 'C'), new(KeyHelperMessageKind.Press, 2, 'C'),
-            new(KeyHelperMessageKind.Tap, 3, 'V', Flags: 1), new(KeyHelperMessageKind.Hold, 4, 'X'),
-            new(KeyHelperMessageKind.ComboEnded, 5, 'X', Flags: 3), new(KeyHelperMessageKind.Result, 6, 1)
+            Event(KeyHelperMessageKind.ComboStarted, 1, 'C', extra: 353), Event(KeyHelperMessageKind.Press, 2, 'C'),
+            Event(KeyHelperMessageKind.Tap, 3, 'V', flags: 5), Event(KeyHelperMessageKind.Hold, 4, 'X'),
+            Event(KeyHelperMessageKind.ComboEnded, 5, 'X', flags: 3, extra: 500), new(KeyHelperMessageKind.Result, 6, 1),
+            new(KeyHelperMessageKind.SetTiming, 7, 400, 33),
+            Event(KeyHelperMessageKind.HoldCounterStopped, 8, 'V')
         ];
         foreach (var message in messages)
         {
             var packet = new byte[KeyHelperProtocol.PacketSize];
             KeyHelperProtocol.Write(packet, message);
             Assert.Equal("ZKHP", System.Text.Encoding.ASCII.GetString(packet, 0, 4));
-            Assert.Equal(1, BinaryPrimitives.ReadUInt16LittleEndian(packet.AsSpan(4)));
+            Assert.Equal(KeyHelperProtocol.Version, BinaryPrimitives.ReadUInt16LittleEndian(packet.AsSpan(4)));
             Assert.True(KeyHelperProtocol.TryRead(packet, out var decoded));
             Assert.Equal(message, decoded);
             Assert.NotEqual(KeyHelperProtocol.IsClientMessage(message), KeyHelperProtocol.IsServerMessage(message));
@@ -56,7 +58,7 @@ public sealed class KeyHelperProtocolTests
             var allowed = "ABCJPRTVXZ".Contains((char)key) && key is >= 0 and <= 255;
             Assert.Equal(allowed, KeyHelperProtocol.IsAllowedKey(key));
             Assert.Equal(allowed, KeyHelperProtocol.IsClientMessage(new(KeyHelperMessageKind.SendChord, 1, key)));
-            Assert.Equal(allowed, KeyHelperProtocol.IsServerMessage(new(KeyHelperMessageKind.Press, 1, key)));
+            Assert.Equal(allowed, KeyHelperProtocol.IsServerMessage(Event(KeyHelperMessageKind.Press, 1, key)));
         }
     }
 
@@ -66,7 +68,8 @@ public sealed class KeyHelperProtocolTests
         KeyHelperMessage[] invalid =
         [
             new(KeyHelperMessageKind.Hello, 0, 353, 33), new(KeyHelperMessageKind.Hello, 1, 353, 33, 1),
-            new(KeyHelperMessageKind.SetPastePolicy, 1, 4), new(KeyHelperMessageKind.SetPastePolicy, 1, 1, 1),
+            new(KeyHelperMessageKind.SetContext, 1, 4, 250, ContextId: 1, Timestamp: 1),
+            new(KeyHelperMessageKind.SetContext, 1, 1, 99, ContextId: 1, Timestamp: 1),
             new(KeyHelperMessageKind.SendChord, 1, 'C', Flags: 2), new(KeyHelperMessageKind.SendChord, 1, 'C', 1),
             new(KeyHelperMessageKind.SetSuspended, 1, 2), new(KeyHelperMessageKind.Ping, 1, 1),
             new(KeyHelperMessageKind.Ready, 1, 1), new(KeyHelperMessageKind.Result, 1, 2),
@@ -77,7 +80,7 @@ public sealed class KeyHelperProtocolTests
         {
             Assert.False(KeyHelperProtocol.IsClientMessage(message));
             Assert.False(KeyHelperProtocol.IsServerMessage(message));
-            Assert.Throws<ArgumentException>(() => KeyHelperProtocol.Write(new byte[24], message));
+            Assert.Throws<ArgumentException>(() => KeyHelperProtocol.Write(new byte[KeyHelperProtocol.PacketSize], message));
         }
         Assert.False(KeyHelperProtocol.IsClientMessage(new(KeyHelperMessageKind.Hold, 1, 'C')));
         Assert.False(KeyHelperProtocol.IsServerMessage(new(KeyHelperMessageKind.SendChord, 1, 'C')));
@@ -86,11 +89,11 @@ public sealed class KeyHelperProtocolTests
     [Fact]
     public void InvalidHeadersSizesAndReservedBitsAreRejected()
     {
-        var packet = new byte[24];
+        var packet = new byte[KeyHelperProtocol.PacketSize];
         KeyHelperProtocol.Write(packet, new(KeyHelperMessageKind.SendChord, 1, 'C'));
-        foreach (var length in Enumerable.Range(0, 24).Append(25))
+        foreach (var length in Enumerable.Range(0, KeyHelperProtocol.PacketSize).Append(KeyHelperProtocol.PacketSize + 1))
             Assert.False(KeyHelperProtocol.TryRead(packet.Concat(new byte[1]).Take(length).ToArray(), out _));
-        foreach (var offset in new[] { 0, 4, 6, 16, 23 })
+        foreach (var offset in new[] { 0, 4, 6, 16, 23, 24, 28, 32 })
         {
             var invalid = packet.ToArray();
             invalid[offset] = 255;
@@ -102,21 +105,24 @@ public sealed class KeyHelperProtocolTests
     public async Task StreamFramingHandlesFragmentationCleanEofAndTruncation()
     {
         var message = new KeyHelperMessage(KeyHelperMessageKind.Hello, 7, 353, 33);
-        var packet = new byte[24];
+        var packet = new byte[KeyHelperProtocol.PacketSize];
         KeyHelperProtocol.Write(packet, message);
         using var fragmented = new FragmentedStream(packet.Concat(packet).ToArray());
         Assert.Equal(message, await KeyHelperProtocol.ReadAsync(fragmented, default));
         Assert.Equal(message, await KeyHelperProtocol.ReadAsync(fragmented, default));
         Assert.Null(await KeyHelperProtocol.ReadAsync(fragmented, default));
-        for (var length = 1; length < 24; length++)
+        for (var length = 1; length < KeyHelperProtocol.PacketSize; length++)
         {
             using var truncated = new FragmentedStream(packet[..length]);
             await Assert.ThrowsAsync<EndOfStreamException>(async () => await KeyHelperProtocol.ReadAsync(truncated, default));
         }
         using var invalid = new MemoryStream(new byte[1000]);
         await Assert.ThrowsAsync<InvalidDataException>(async () => await KeyHelperProtocol.ReadAsync(invalid, default));
-        Assert.Equal(24, invalid.Position);
+        Assert.Equal(KeyHelperProtocol.PacketSize, invalid.Position);
     }
+
+    private static KeyHelperMessage Event(KeyHelperMessageKind kind, uint id, int key, uint flags = 0, int extra = 0) =>
+        new(kind, id, key, extra, flags, GestureId: 1, ContextId: 1, Timestamp: 1);
 
     private sealed class FragmentedStream(byte[] bytes) : MemoryStream(bytes)
     {
