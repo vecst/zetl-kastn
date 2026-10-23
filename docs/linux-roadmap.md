@@ -7,7 +7,8 @@ and architecture rationale live in [`linux-port.md`](linux-port.md).
 
 - One Avalonia application and behavior model on Windows, X11, and Wayland
 - One portable runtime above platform keyboard and clipboard backends
-- No required keyd/kmonad-style daemon
+- No dependency on third-party keyboard remappers; a dedicated Zetl key helper
+  replaces the desktop user's broad device permissions (Priority 5).
 - User-session operation without running Zetl as root
 - Clear degradation where Wayland denies activation or exact placement
 - Windows behavior remains regression-free
@@ -269,6 +270,11 @@ User setup, install, and rollback are in [`linux-setup.md`](linux-setup.md).
 
 Agreed October 14, 2026 as the proper Linux permission model, to land before
 the open-source release. The `input` group stays as the simple path until then.
+
+Implementation batches and validation are tracked in
+[`linux-key-helper-worklist.md`](linux-key-helper-worklist.md). KH-01 establishes
+the tested protocol/authorization boundary and a NativeAOT harness on Aeryn;
+the service, app integration, and permission migration are still pending.
 
 The problem: membership in `input` (and the udev rule on `/dev/uinput`) lets
 every process the user runs read every keystroke and inject keys, not only

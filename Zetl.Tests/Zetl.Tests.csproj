@@ -34,6 +34,7 @@
     <!-- Keep Zetl's App type out of the existing Kastn tests' name lookup. -->
     <ProjectReference Include="..\Zetl.App\Zetl.App.csproj" Aliases="ZetlApp" />
     <ProjectReference Include="..\Chordl\Chordl.csproj" />
+    <ProjectReference Include="..\Zetl.KeyHelper\Zetl.KeyHelper.csproj" />
     <ProjectReference Include="..\Zetl.Contracts\Zetl.Contracts.csproj" />
     <ProjectReference Include="..\Zetl.Core\Zetl.Core.csproj" />
     <ProjectReference Include="..\Zetl.Runtime\Zetl.Runtime.csproj" />

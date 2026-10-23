@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PublishAot Condition="'$(RuntimeIdentifier)' == 'linux-x64'">true</PublishAot>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\Zetl.KeyHelper\Zetl.KeyHelper.csproj" />
+    <!-- The real routing/output code, without pulling in Avalonia, clipboard,
+         state storage, or a second copy of the Chordl decision engine. -->
+    <Compile Include="..\..\Zetl.Linux\LinuxKeyboardRouter.cs" Link="LinuxKeyboardRouter.cs" />
+    <Compile Include="..\..\Zetl.Linux\LinuxKeyMap.cs" Link="LinuxKeyMap.cs" />
+    <Compile Include="..\..\Zetl.Linux\LinuxEvdev.cs" Link="LinuxEvdev.cs" />
+    <Compile Include="..\..\Zetl.Linux\LinuxPosix.cs" Link="LinuxPosix.cs" />
+    <Compile Include="..\..\Zetl.Runtime\ZetlChordInjection.cs" Link="ZetlChordInjection.cs" />
+    <Compile Include="..\..\Zetl.Core\ZetlSyntheticModifier.cs" Link="ZetlSyntheticModifier.cs" />
+  </ItemGroup>
+</Project>

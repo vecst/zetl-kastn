@@ -3,6 +3,11 @@
 This document explains the Linux keyboard and UI model. Current implementation
 status is tracked in [`linux-roadmap.md`](linux-roadmap.md).
 
+The in-process keyboard model below describes the current app. The accepted
+replacement moves device access and Chordl decisions into a dedicated service;
+see [`linux-key-helper-worklist.md`](linux-key-helper-worklist.md). Zetl remains
+an unprivileged desktop app and receives gestures, never raw keyboard events.
+
 ## Why Zetl Owns The Input Backend
 
 The tap/hold state machine already lives in the portable `ChordlProcessor`.
@@ -12,7 +17,7 @@ second shortcut engine.
 Keeping the backend inside Zetl provides:
 
 - identical shortcut behavior and configuration across platforms;
-- no separately managed keyd/kmonad-style daemon;
+- no dependency on a third-party keyboard remapper;
 - input interception tied to Zetl's lifetime;
 - one runtime and test model for Windows and Linux.
 

@@ -20,6 +20,8 @@ implementation context.
 
 - [`kastn-roadmap.md`](kastn-roadmap.md) — current Kastn/Zetl product work
 - [`linux-roadmap.md`](linux-roadmap.md) — current Linux platform work
+- [`linux-key-helper-worklist.md`](linux-key-helper-worklist.md) — removal of
+  account-wide input access through a dedicated key helper, with staged gates
 - [`linux-gnome-clipboard.md`](linux-gnome-clipboard.md) — plan for GNOME's
   clipboard through a Shell extension and D-Bus, with Clipman as prior art
 - [`linux-setup.md`](linux-setup.md) — installing Zetl on Linux, keyboard
