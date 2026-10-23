@@ -4,7 +4,7 @@ namespace ZETL.Tests;
 
 public sealed class LinuxInputAccessAuditTests
 {
-    private const string Keyboard = "400060000000"; // A, C, LeftCtrl.
+    private const string Keyboard = "400060000000\n"; // Sysfs includes a trailing newline; A, C, LeftCtrl.
 
     [Theory]
     [InlineData(false, false, 0)]

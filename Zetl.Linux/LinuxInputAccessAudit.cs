@@ -27,7 +27,7 @@ internal static class LinuxInputAccessAudit
             {
                 var node = Path.GetFileName(path);
                 ulong[] keys;
-                try { keys = LinuxKeyboardBackend.ParseBitmap(readKeys(path)); }
+                try { keys = LinuxKeyboardBackend.ParseBitmap(readKeys(path).Trim()); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or OverflowException)
                 { unknown++; continue; }
                 if (keys.Length == 0) { unknown++; continue; }
