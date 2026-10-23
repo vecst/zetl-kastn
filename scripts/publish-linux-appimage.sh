@@ -82,7 +82,7 @@ cp packaging/linux/zetl.svg "$appdir/zetl.svg"
 ln -s zetl.svg "$appdir/.DirIcon"
 install -D -m 644 packaging/linux/zetl.svg "$appdir/usr/share/icons/hicolor/scalable/apps/zetl.svg"
 install -D -m 644 packaging/linux/kastn.png "$appdir/usr/share/icons/hicolor/256x256/apps/kastn.png"
-install -D -m 644 packaging/linux/70-zetl-uinput.rules "$appdir/usr/share/zetl/70-zetl-uinput.rules"
+bash scripts/publish-linux-key-helper.sh "$appdir/usr/share/zetl/key-helper"
 
 file_version=${version%%+*}
 mkdir -p "$out_dir"

@@ -16,6 +16,7 @@ internal sealed class ZetlTrayController : IDisposable
     private readonly TrayIcon trayIcon;
     private DateTime lastTrayClickUtc = DateTime.MinValue;
     private bool disposed;
+    private bool shortcutsOff;
 
     internal TrayIcon Icon => trayIcon;
 
@@ -114,6 +115,7 @@ internal sealed class ZetlTrayController : IDisposable
 
     private TrayIconState ComputeTrayState()
     {
+        if (shortcutsOff) return TrayIconState.Idle;
         var normal = (int)LaneTrayState(shifted: false);
         var shift = (int)LaneTrayState(shifted: true);
         return (TrayIconState)Math.Max(normal, shift);
@@ -163,6 +165,8 @@ internal sealed class ZetlTrayController : IDisposable
         trayIcon.ToolTipText = tooltip;
     }
 
+    public void SetShortcutsOff(bool value) { shortcutsOff = value; Refresh(); }
+
     private WindowIcon TrayIconForState(TrayIconState state)
     {
         if (!trayIcons.TryGetValue(state, out var icon))
@@ -184,6 +188,7 @@ internal sealed class ZetlTrayController : IDisposable
     // copies are still being captured (to the Journal) or left alone.
     private string TrayTooltip(TrayIconState state)
     {
+        if (shortcutsOff) return "Zetl — shortcuts off; reconnect from the menu";
         return state switch
         {
             TrayIconState.Active => "Zetl — project active",

@@ -89,6 +89,7 @@ internal static class Probe
         private readonly Channel<KeyHelperMessage> events = Channel.CreateUnbounded<KeyHelperMessage>();
         private readonly HashSet<ushort> held = [];
         private readonly Task service;
+        private readonly KeyHelperService host;
         private Task? reader, heartbeat;
         private LinuxKeyboardBackend? backend;
         private int output = -1;
@@ -103,7 +104,7 @@ internal static class Probe
             if (input < 0) throw new IOException("Cannot create isolated uinput keyboard.");
             InputNode = Node(LinuxEvdev.GetVirtualSysName(input)!);
             listener.Bind(new UnixDomainSocketEndPoint(path)); listener.Listen(4);
-            service = new KeyHelperService(() => Volatile.Read(ref Seat), () =>
+            host = new KeyHelperService(() => Volatile.Read(ref Seat), () =>
             {
                 var created = new LinuxKeyboardBackend(logs.Enqueue, allowInjectedInputForTesting: true,
                     virtualDeviceName: name + " output", acceptDeviceName: candidate => candidate == name,
@@ -111,7 +112,8 @@ internal static class Probe
                     handleProcessSignals: false);
                 Volatile.Write(ref backend, created);
                 return new LinuxServiceKeyboard(created);
-            }, logs.Enqueue).RunAsync(listener, Shutdown.Token);
+            }, logs.Enqueue);
+            service = host.RunAsync(listener, Shutdown.Token);
         }
 
         public async Task Arm()
@@ -240,6 +242,7 @@ internal static class Probe
 
         public async Task CheckHeldKeyRearm()
         {
+            await host.ConnectionCompletion.WaitAsync(TimeSpan.FromSeconds(4));
             // Ctrl remains physically down after the old owner released it.
             // A new connection must wait rather than grab across that boundary.
             await reader!; await heartbeat!;

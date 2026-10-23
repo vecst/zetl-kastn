@@ -1,0 +1,15 @@
+[Unit]
+Description=Zetl keyboard helper socket
+
+[Socket]
+ListenStream=/run/zetl-key-helper/control.sock
+SocketUser=root
+SocketGroup=root
+SocketMode=0666
+DirectoryMode=0755
+Accept=no
+Backlog=4
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

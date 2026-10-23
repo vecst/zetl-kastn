@@ -66,6 +66,7 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
     // Set when the keyboard couldn't be taken at startup; the tour then skips
     // hold practice instead of waiting for holds that can't happen.
     private bool shortcutsOff;
+    private bool helperWasConnected, reconnecting;
     private readonly object shortcutTargetsGate = new();
     private readonly Dictionary<int, object?> shortcutTargets = [];
     private readonly ZetlDiagnosticLog diagnostics = new();
@@ -141,9 +142,8 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
         configuredKeyCodes.UnionWith(config.ConfiguredKeyCodes);
         if (gestureSource is null)
         {
-            var rawKeyboard = ZetlPlatformServices.CreateKeyboard(Log, allowInjectedInputForTesting);
-            gestureSource = new ZetlLocalGestureSource(rawKeyboard, config, clipboard.GetChangeToken, Log,
-                handle => rawKeyboard.Start((key, down, up, repeat) => TimedHandleKeyEvent(handle, key, down, up, repeat)));
+            gestureSource = ZetlPlatformServices.CreateGestures(config, clipboard, Log, allowInjectedInputForTesting,
+                handle => (key, down, up, repeat) => TimedHandleKeyEvent(handle, key, down, up, repeat));
         }
         gestures = gestureSource;
         coordinator = new ZetlShortcutCoordinator(
@@ -236,7 +236,7 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
             {
                 coordinator.CancelPending(context.KeyCode, context.ShiftLane, context.ComboId);
                 Dispatcher.UIThread.Post(() => holdIndicator.End(false));
-            }, (_, held) => Dispatcher.UIThread.Post(() => holdIndicator.End(held)))))
+            }, (_, held) => Dispatcher.UIThread.Post(() => holdIndicator.End(held)), OnHelperDisconnected)))
         {
             shortcutsOff = true;
             var problem = gestures.SetupProblem ?? (OperatingSystem.IsWindows()
@@ -256,6 +256,7 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
         }
         else
         {
+            helperWasConnected = true;
             Log($"Loaded {config.Actions.Count} Chordl definitions.");
         }
 
@@ -316,6 +317,8 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
         new("Clear Notification History", notifications.ClearHistory),
         new("Pass-through On/Off for Now", () => coordinator.TogglePassThrough(shifted: false)),
         new("Settings", () => _ = ShowSettingsAsync()),
+        .. gestures is ZetlReconnectableGestureSource
+            ? new[] { new ZetlMenuCommand("Reconnect Shortcuts", () => _ = ReconnectShortcutsAsync()) } : [],
         ZetlMenuCommand.Separator,
         // Unified tray: launch Kastn when it is not running, or focus/restore it
         // when it is hidden after window close.
@@ -323,6 +326,36 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
         ZetlMenuCommand.Separator,
         new("Quit", RequestQuit),
     ];
+
+    private void OnHelperDisconnected(string problem) => Dispatcher.UIThread.Post(() =>
+    {
+        if (disposed || !helperWasConnected || gestures.SetupProblem is null) return;
+        shortcutsOff = true;
+        tray.SetShortcutsOff(true);
+        holdIndicator.End(false);
+        Log($"Shortcuts are off: {problem}");
+        notifications.Show("Shortcuts are off. Open Zetl's menu and choose Reconnect Shortcuts when you're ready.");
+    });
+
+    private async Task ReconnectShortcutsAsync()
+    {
+        if (reconnecting || gestures is not ZetlReconnectableGestureSource source) return;
+        reconnecting = true;
+        helperWasConnected = false;
+        try
+        {
+            var connected = await source.ReconnectAsync();
+            if (disposed) return;
+            shortcutsOff = !connected;
+            tray.SetShortcutsOff(!connected);
+            helperWasConnected = connected;
+            if (connected) notifications.Show("Shortcuts reconnected.");
+            else await ShowUntilClosedAsync(new ZetlMessageWindow("Zetl's shortcuts are off",
+                source.SetupProblem ?? "The helper is unavailable. Check the system helper, then reconnect shortcuts.",
+                ("Open setup guide", LinuxSetupGuide)));
+        }
+        finally { reconnecting = false; }
+    }
 
     private void OnControlRequest(string command)
     {

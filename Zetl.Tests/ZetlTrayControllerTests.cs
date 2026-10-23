@@ -12,6 +12,21 @@ namespace ZETL.Tests;
 public sealed class ZetlTrayControllerTests
 {
     [AvaloniaFact]
+    public void DisconnectedHelperOverridesActiveAndReplayTrayStatusUntilReconnect()
+    {
+        using var fixture = new Fixture();
+        fixture.Store.CreateProject("Main", ["Inbox"], "Inbox");
+        Dispatcher.UIThread.RunJobs();
+        fixture.Tray.SetShortcutsOff(true);
+        Assert.Contains("shortcuts off", fixture.Tray.Icon.ToolTipText);
+        fixture.Store.SetBucketKind(fixture.Store.GetActiveBucket(false)!, "Replay");
+        Dispatcher.UIThread.RunJobs();
+        Assert.Contains("shortcuts off", fixture.Tray.Icon.ToolTipText);
+        fixture.Tray.SetShortcutsOff(false);
+        Assert.Equal("Zetl — replay mode", fixture.Tray.Icon.ToolTipText);
+    }
+
+    [AvaloniaFact]
     public void LaneChangesRefreshTheTrayWithReplayTakingPriority()
     {
         using var fixture = new Fixture();

@@ -277,9 +277,10 @@ the tested protocol/authorization boundary and a NativeAOT harness on Aeryn.
 KH-02 adds the app's gesture-source interface, correlated copy/hold context,
 cached paste policy, and acknowledged injection. KH-03 adds the NativeAOT
 device-owning daemon, authenticated Unix transport, independent revocation,
-seat0 filtering, and isolated kernel lifecycle checks. Installation, the normal
-Linux backend switch, and permission migration remain KH-04; desktop/hardware
-release verification remains KH-05. The checklist below includes those release
+seat0 filtering, and isolated kernel lifecycle checks. The normal Linux backend
+switch and installation tooling are implemented in KH-04; attended
+deployment and permission migration remain open. Desktop/hardware release
+verification remains KH-05. The checklist below includes those release
 gates, not only the implemented/tested components.
 
 The problem: membership in `input` (and the udev rule on `/dev/uinput`) lets

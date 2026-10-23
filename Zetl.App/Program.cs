@@ -14,6 +14,8 @@ internal static class Program
     public static int Main(string[] args)
     {
         StartupArgs = args;
+        if (args.Contains("--audit-linux-input-access", StringComparer.OrdinalIgnoreCase))
+            return LinuxInputAccessAudit.Run(Console.Out);
         if (args.Any(arg => arg.Equals("--version", StringComparison.OrdinalIgnoreCase)))
         {
             // Release scripts check that both apps identify the same commit.

@@ -8,10 +8,11 @@ card, use NVIDIA's driver: the open-source `nouveau` driver froze Cinnamon.
 ## What it needs
 
 - **A 64-bit Linux desktop.** The bundle is self-contained: no .NET install.
-- **Keyboard access.** Zetl works below the desktop, the way it hooks the
-  keyboard on Windows: it takes each keyboard (`/dev/input/event*`), passes
-  every key on through a virtual keyboard it creates (`/dev/uinput`), and keeps
-  back only the shortcuts you hold. Your user needs read/write access to both.
+- **The matching system key helper, systemd, and logind.** The helper owns
+  keyboard access and forwards ordinary typing locally. Zetl receives only
+  its supported Ctrl/Shift gestures. Your desktop account does not need the
+  `input` group or permission to write `/dev/uinput`. This implementation
+  supports the active, unlocked local desktop on seat0.
 - **A clipboard Zetl can watch.** On KDE Plasma 6 and wlroots compositors
   (Sway, labwc, Wayfire, and desktops built on them) Zetl uses the Wayland
   protocol clipboard managers use: `ext-data-control-v1`, or wlroots' older
@@ -21,40 +22,72 @@ card, use NVIDIA's driver: the open-source `nouveau` driver froze Cinnamon.
 
 ## One-time keyboard setup
 
-Most distributions let the `input` group read keyboards. Join it, and let that
-group create Zetl's virtual keyboard:
+Install the helper bundled with the app, then start Zetl as your normal user.
+Do not run the desktop app as root. The helper installer needs systemd-sysusers,
+readelf (binutils), udev tools, modprobe, and setfacl/getfacl (the `acl` package).
+For an unpacked bundle:
 
 ```bash
-sudo usermod -aG input "$USER"
-echo 'KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/70-zetl-uinput.rules
-sudo udevadm control --reload
+sudo bash ./key-helper/install-key-helper.sh
 ```
 
-On Fedora's read-only systems (Silverblue, Kinoite, Bazzite) the `input`
-group lives in `/usr/lib/group`, and `usermod` refuses it until it is copied
-into `/etc/group` first:
+For the AppImage, the equivalent command is:
 
 ```bash
-grep -E '^input:' /usr/lib/group | sudo tee -a /etc/group
+sudo ./Zetl-v<version>-linux-x86_64.AppImage --install-key-helper
 ```
 
-This works from any folder, and the rule takes effect at the restart below. If
-you are already in the `input` group and only add the rule, apply it now with
-`sudo modprobe uinput && sudo udevadm trigger /dev/uinput`. The same rule ships as `70-zetl-uinput.rules` in
-the bundle and in `packaging/linux/`.
+Only install a release you trust: this is a root installation. The helper is
+copied to `/usr/libexec/zetl-key-helper` with root-owned files; it never runs
+from the AppImage mount or your home folder. Its locked `zetl-key-helper`
+account has no login shell/home. The root-owned socket and service are installed
+under `/etc/systemd/system`; only the service joins `input`. A dedicated uinput
+rule grants its own group access and removes named uinput ACLs left by older
+rules. No human account is added to a device group.
 
-Restart your computer so the new group applies. Logging out and back in is not
-always enough: on Ubuntu, a per-user session manager kept running (by an SSH
-login, for example) passes the old groups to your next session. If Zetl still
-says shortcuts are off, its dialog says which step is missing.
+The installer supports a writable system filesystem. Immutable distributions
+need to deploy these same assets through their system-image/package mechanism;
+do not make `/usr` writable or grant the desktop account raw device access as
+a workaround. Non-systemd/non-logind and additional-seat setups are not supported.
 
-Know what this grants: any program you run can then read your keyboards, which
-is what Zetl needs and also what a keylogger would need. That is the same
-trust you give Zetl on Windows, extended to your other programs on Linux.
+When updating, quit the old Zetl copy, install the matching helper from the new
+bundle/AppImage, then launch the new desktop app. The installer retains the prior
+helper for rollback. Windows keeps its existing keyboard hook.
+
+### If you used the old input-group setup
+
+First test the new helper with copies, held captures, paste/Replay, both lanes,
+and your normal typing. Quit any older Zetl process before testing: two device
+owners must not compete for the same keyboards.
+
+After those tests pass, remove the old Zetl-specific broad uinput rule and your
+supplementary `input` membership, **only if no other tool needs that membership**:
+
+```bash
+sudo rm /etc/udev/rules.d/70-zetl-uinput.rules  # only the old Zetl rule, if present
+sudo gpasswd -d "$USER" input
+sudo udevadm control --reload-rules
+```
+
+If that file contains custom rules, review them instead of deleting the file.
+Restart the computer: existing desktop/user-manager/SSH processes retain their
+old supplementary groups. From a fresh login, run this as your normal user:
+
+```bash
+zetl --audit-linux-input-access
+# AppImage: ./Zetl-v<version>-linux-x86_64.AppImage --audit-linux-input-access
+```
+
+The audit only opens and closes handles; it never reads events, grabs a
+keyboard, or creates a virtual keyboard. Exit 0 means direct access to supported
+keyboard nodes and uinput is denied; 1 means access remains, and 2 is an
+inconclusive/missing-metadata result. Re-test shortcuts through the helper too.
+Leaving an account-wide grant in place keeps that grant available to other apps.
+The installer intentionally does not remove human group memberships automatically.
 
 ## Install
 
-There are two ways to run Zetl. Both need the keyboard setup above.
+There are two ways to run Zetl. Both use the system helper above.
 
 ### AppImage
 
@@ -82,7 +115,7 @@ Unpack the `linux-x64` bundle and run its installer as yourself (not root):
 
 It installs to `~/.local/share/zetl`, adds `zetl` and `kastn` to
 `~/.local/bin`, menu entries, and icons, and with `--autostart` starts Zetl when
-you log in. It reports whether keyboard access is ready. Run it again to update;
+you log in. It reports whether the helper socket is active. Run it again to update;
 quit Zetl first.
 
 Your notes and settings live in `~/.config/Zetl` (`$XDG_CONFIG_HOME/Zetl`), with
@@ -155,20 +188,47 @@ at startup picks one.
 
 ## COSMIC
 
-Nothing to set up. COSMIC places Zetl's capture popups, the Board, and Compose
+COSMIC places Zetl's capture popups, the Board, and Compose
 itself (near the middle of the screen) and ignores where Zetl asks for them;
-the toast and hold indicator still go where they belong. Pop!_OS already lets
-you write `/dev/uinput`, so joining the `input` group and restarting is all
-the keyboard setup it needs.
+the toast and hold indicator still go where they belong. Install the system
+helper as above, including its rule that removes broad uinput access; do not
+join `input` for Zetl.
 
 ## If something goes wrong
 
 - **Your keyboard stops responding:** hold both Shift keys and press Escape.
-  Zetl lets every keyboard go at once and stays out of the way until restarted.
-  Closing Zetl any other way, even killing it, also hands the keyboard back.
+  The helper releases every keyboard. Re-arm explicitly with **Reconnect
+  Shortcuts** in Zetl's menu, or restart Zetl. It does not automatically undo
+  a panic release. Closing Zetl, even killing it, also hands the keyboard back.
 - **Shortcuts are off:** Zetl says which setup step is missing (with a link to
-  this guide) and closes; `diagnostics.log` names the device and the missing
-  permission. Start Zetl again once the step is done.
+  this guide) and closes if startup fails. A later disconnect marks the tray
+  as off and keeps the menu available. After unlocking/switching back or fixing
+  the service, choose **Reconnect Shortcuts**. The normal app never silently
+  falls back to raw input access. Diagnostics:
+
+```bash
+systemctl status zetl-key-helper.socket zetl-key-helper.service
+journalctl -u zetl-key-helper.service -b
+bash /usr/libexec/zetl-key-helper/install-key-helper.sh --status
+```
+
+If the protocol/app versions differ, install the helper from the same release.
+The socket is accessible to local users but only the active unlocked seat0 uid
+is authorized. That uid authenticates a user, not a trusted executable; another
+process of that user can request the same narrow allowlisted Ctrl chords.
+
+### Roll back a helper update
+
+Quit Zetl, then run:
+
+```bash
+sudo bash /usr/libexec/zetl-key-helper/install-key-helper.sh --rollback
+# AppImage alternative: sudo ./Zetl-v<version>-linux-x86_64.AppImage --rollback-key-helper
+```
+
+Restore the corresponding desktop app too if protocol versions differ. Only
+one previous helper is retained. A failed installation attempts to restore
+the prior payload, unit/rule assets, service enablement, and saved uinput ACLs.
 
 ## Uninstall and undo the setup
 
@@ -177,13 +237,13 @@ the keyboard setup it needs.
 ```
 
 This removes the program, menu entries, icons, and autostart, and leaves your
-notes. To undo the keyboard setup as well:
+notes. To remove the system helper as well:
 
 ```bash
-sudo rm /etc/udev/rules.d/70-zetl-uinput.rules
-sudo udevadm control --reload
-sudo gpasswd -d "$USER" input
+sudo bash /usr/libexec/zetl-key-helper/install-key-helper.sh --uninstall
+# AppImage alternative: sudo ./Zetl-v<version>-linux-x86_64.AppImage --uninstall-key-helper
 ```
 
-Leave the `input` group only if nothing else you use needs it (some game
-controller and remapping tools do), and restart for it to take effect.
+The locked helper account is retained to avoid reusing its uid. Uninstallation
+does not grant raw device access back to a desktop user. If you still have
+legacy input-group membership, follow the migration steps above.

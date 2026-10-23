@@ -50,9 +50,10 @@ done
 
 cp LICENSE "$staging/LICENSE"
 cp packaging/linux/install.sh packaging/linux/zetl.desktop packaging/linux/kastn.desktop \
-    packaging/linux/zetl.svg packaging/linux/kastn.png packaging/linux/70-zetl-uinput.rules \
+    packaging/linux/zetl.svg packaging/linux/kastn.png \
     "$staging/"
 chmod 755 "$staging/install.sh"
+bash scripts/publish-linux-key-helper.sh "$staging/key-helper"
 for required in Zetl Kastn hotkeys.json LICENSE install.sh; do
     [ -f "$staging/$required" ] || { echo "The release bundle is missing $required." >&2; exit 1; }
 done

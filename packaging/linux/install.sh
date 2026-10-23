@@ -1,12 +1,13 @@
 #!/bin/sh
 # Installs Zetl and Kastn for the current user from an unpacked linux-x64
-# bundle, or removes them. Nothing here needs root: keyboard and /dev/uinput
-# access are reported, and their one-time setup is described in docs/linux-setup.md.
+# bundle, or removes them. The separate system-helper installer needs root;
+# this desktop installer never grants device access to the logged-in user.
 #
 #   ./install.sh               install (or update) from this bundle
 #   ./install.sh --autostart   also start Zetl when you log in
 #   ./install.sh --uninstall   remove the installed files (your notes stay)
 set -eu
+[ "$(id -u)" != 0 ] || { echo "Run the desktop installer as yourself; use sudo only for key-helper/install-key-helper.sh." >&2; exit 1; }
 
 bundle=$(cd "$(dirname "$0")" && pwd)
 data_home=${XDG_DATA_HOME:-$HOME/.local/share}
@@ -47,7 +48,7 @@ if [ "$action" = uninstall ]; then
     exit 0
 fi
 
-for required in Zetl Kastn hotkeys.json LICENSE zetl.desktop kastn.desktop zetl.svg kastn.png; do
+for required in Zetl Kastn hotkeys.json LICENSE zetl.desktop kastn.desktop zetl.svg kastn.png key-helper/install-key-helper.sh key-helper/SHA256SUMS; do
     if [ ! -f "$bundle/$required" ]; then
         echo "This bundle is incomplete: $required is missing." >&2
         exit 1
@@ -59,6 +60,7 @@ mkdir -p "$data_home"
 staging=$(mktemp -d "$data_home/.zetl-install.XXXXXX")
 trap 'rm -rf "$staging"' EXIT
 cp "$bundle/Zetl" "$bundle/Kastn" "$bundle/hotkeys.json" "$bundle/LICENSE" "$staging/"
+cp -R "$bundle/key-helper" "$staging/key-helper"
 # Keep the installer beside the apps so --uninstall needs no bundle.
 cp "$0" "$staging/install.sh"
 chmod 755 "$staging/Zetl" "$staging/Kastn" "$staging/install.sh"
@@ -84,21 +86,10 @@ refresh_desktop
 echo "Installed $("$app_dir/Zetl" --version) to $app_dir."
 [ "$autostart_wanted" = 1 ] && echo "Zetl will start when you log in."
 
-# Zetl takes the keyboard below the desktop: it must read keyboards and
-# create a virtual one. Report what is missing instead of failing later.
-keyboards_ok=1
-for device in /dev/input/event*; do
-    [ -e "$device" ] || continue
-    if [ ! -r "$device" ] || [ ! -w "$device" ]; then keyboards_ok=0; break; fi
-done
-uinput_ok=1
-[ -w /dev/uinput ] || uinput_ok=0
-if [ "$keyboards_ok" = 1 ] && [ "$uinput_ok" = 1 ]; then
-    echo "Keyboard access: ready."
+if systemctl is-active --quiet zetl-key-helper.socket 2>/dev/null; then
+    echo "System key helper socket is active. Start Zetl as your normal user."
 else
-    echo
-    echo "Keyboard access is not set up yet, so global shortcuts will be off:"
-    [ "$keyboards_ok" = 1 ] || echo "  - keyboards in /dev/input are not readable and writable (join the 'input' group, then restart)"
-    [ "$uinput_ok" = 1 ] || echo "  - /dev/uinput is not writable (install 70-zetl-uinput.rules)"
-    echo "The one-time setup is in docs/linux-setup.md."
+    echo "Install the matching system key helper once (also rerun this when updating):"
+    echo "  sudo bash \"$app_dir/key-helper/install-key-helper.sh\""
+    echo "The Linux setup guide covers testing and removing legacy input-group access."
 fi

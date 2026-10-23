@@ -3,3 +3,4 @@
 *.desktop text eol=lf
 *.rules text eol=lf
 packaging/linux/AppRun text eol=lf
+packaging/linux/key-helper/* text eol=lf

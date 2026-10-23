@@ -22,6 +22,8 @@ implementation context.
 - [`linux-roadmap.md`](linux-roadmap.md) — current Linux platform work
 - [`linux-key-helper-worklist.md`](linux-key-helper-worklist.md) — removal of
   account-wide input access through a dedicated key helper, with staged gates
+- [`linux-key-helper-test-session.md`](linux-key-helper-test-session.md) — attended
+  helper deployment, desktop checks, permission migration, and recovery
 - [`linux-gnome-clipboard.md`](linux-gnome-clipboard.md) — plan for GNOME's
   clipboard through a Shell extension and D-Bus, with Clipman as prior art
 - [`linux-setup.md`](linux-setup.md) — installing Zetl on Linux, keyboard

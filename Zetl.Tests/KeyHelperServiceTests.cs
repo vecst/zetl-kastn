@@ -146,6 +146,7 @@ public sealed class KeyHelperServiceTests
         var old = fixture.Latest!;
         fixture.CurrentSeat = fixture.CurrentSeat! with { Unlocked = false };
         await Until(() => old.Disposed);
+        await fixture.WaitForConnectionClose();
         Assert.Null(await Read(client));
         using var locked = await fixture.Connect();
         Assert.Null(await Read(locked));
@@ -170,6 +171,7 @@ public sealed class KeyHelperServiceTests
             var keyboard = fixture.Latest!;
             fixture.CurrentSeat = loseMetadata ? null : fixture.Unlocked with { SessionId = "other" };
             await Until(() => keyboard.Disposed);
+            await fixture.WaitForConnectionClose();
             Assert.Null(await Read(client));
         }
     }
@@ -192,6 +194,7 @@ public sealed class KeyHelperServiceTests
                 case "shutdown": fixture.Shutdown.Cancel(); break;
             }
             await Until(() => keyboard.Disposed);
+            await fixture.WaitForConnectionClose();
             Assert.Equal(1, keyboard.Disposals);
         }
     }
@@ -218,6 +221,7 @@ public sealed class KeyHelperServiceTests
                 _ => new(KeyHelperMessageKind.Hello, 3, 353, 33)
             });
             await Until(() => keyboard.Disposed);
+            await fixture.WaitForConnectionClose();
             Assert.Empty(keyboard.Injected);
             Assert.Null(await Read(client));
         }
@@ -331,6 +335,29 @@ public sealed class KeyHelperServiceTests
         finally { File.Delete(path); }
     }
 
+    [LinuxHelperFact]
+    public async Task InvalidServerPacketClosesTransportWithProtocolSetupGuidance()
+    {
+        var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "zk-" + Guid.NewGuid().ToString("N"));
+        using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        listener.Bind(new UnixDomainSocketEndPoint(path)); listener.Listen(1);
+        try
+        {
+            var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var received = 0;
+            using var transport = new ZetlUnixKeyHelperTransport(path, _ => true);
+            Assert.True(transport.Start(_ => received++, () => disconnected.TrySetResult()));
+            using var peer = await listener.AcceptAsync();
+            using var stream = new NetworkStream(peer, ownsSocket: false);
+            await stream.WriteAsync(new byte[40]);
+            await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(0, received);
+            Assert.Contains("protocol", transport.SetupProblem);
+            Assert.False(transport.TrySend(new(KeyHelperMessageKind.Hello, 1, 353, 33)));
+        }
+        finally { File.Delete(path); }
+    }
+
     private static async Task Hello(Socket socket)
     {
         await Send(socket, new(KeyHelperMessageKind.Hello, 1, 5000, 0));
@@ -371,6 +398,7 @@ public sealed class KeyHelperServiceTests
         public readonly CancellationTokenSource Shutdown = new();
         private readonly Socket listener = new(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         private readonly Task service;
+        private readonly KeyHelperService host;
         private bool listenerBroken;
         public readonly KeyHelperSeat Unlocked;
         public KeyHelperSeat? CurrentSeat;
@@ -387,17 +415,19 @@ public sealed class KeyHelperServiceTests
             using var accepted = listener.Accept();
             Unlocked = new("synthetic", peer.UserId, true, true, true);
             CurrentSeat = Unlocked;
-            service = new KeyHelperService(() => Volatile.Read(ref CurrentSeat), () =>
+            host = new KeyHelperService(() => Volatile.Read(ref CurrentSeat), () =>
             {
                 var keyboard = new FakeKeyboard(); Volatile.Write(ref Latest, keyboard);
                 Interlocked.Increment(ref Created); return keyboard;
-            }, _ => { }, () => LinuxKeyHelperIdentity.ReadSuspendOffset() + (Resumed ? 2000 : 0)).RunAsync(listener, Shutdown.Token);
+            }, _ => { }, () => LinuxKeyHelperIdentity.ReadSuspendOffset() + (Resumed ? 2000 : 0));
+            service = host.RunAsync(listener, Shutdown.Token);
         }
         public async Task<Socket> Connect()
         {
             var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
             await socket.ConnectAsync(new UnixDomainSocketEndPoint(Path)); return socket;
         }
+        public Task WaitForConnectionClose() => host.ConnectionCompletion.WaitAsync(TimeSpan.FromSeconds(3));
         public async Task BreakListener()
         {
             listenerBroken = true;

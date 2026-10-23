@@ -3,6 +3,19 @@
 # --kastn or through a link named kastn. Zetl and Kastn launch each other
 # through the AppImage file, so each has its own mount (see ZetlAppImage).
 here=$(dirname "$(readlink -f "$0")")
+case "${1:-}" in
+    --install-key-helper|--rollback-key-helper|--uninstall-key-helper|--key-helper-status)
+        action=$1
+        shift
+        case "$action" in
+            --install-key-helper) set -- "$@" ;;
+            --rollback-key-helper) set -- --rollback "$@" ;;
+            --uninstall-key-helper) set -- --uninstall "$@" ;;
+            --key-helper-status) set -- --status "$@" ;;
+        esac
+        exec /bin/bash "$here/usr/share/zetl/key-helper/install-key-helper.sh" "$@"
+        ;;
+esac
 case "$(basename "${ARGV0:-$0}")" in
     kastn|Kastn) exec "$here/usr/lib/zetl/Kastn" "$@" ;;
 esac

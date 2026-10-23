@@ -13,6 +13,7 @@ internal sealed class ZetlUnixKeyHelperTransport : IZetlKeyHelperTransport
         new BoundedChannelOptions(32) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
     private Socket? socket;
     private int started, closed;
+    public string? SetupProblem { get; private set; }
 
     public ZetlUnixKeyHelperTransport() : this(LinuxKeyHelperEndpoint.Path, LinuxKeyHelperEndpoint.IsService) { }
 
@@ -30,12 +31,19 @@ internal sealed class ZetlUnixKeyHelperTransport : IZetlKeyHelperTransport
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
             deadline.CancelAfter(TimeSpan.FromSeconds(1));
             socket.ConnectAsync(new UnixDomainSocketEndPoint(path), deadline.Token).AsTask().GetAwaiter().GetResult();
-            if (!trustService(socket)) { Dispose(); return false; }
+            if (!trustService(socket))
+            {
+                SetupProblem = "The Linux key helper socket is not trusted. Reinstall the matching system helper; shortcuts remain off.";
+                Dispose(); return false;
+            }
             _ = RunAsync(received, disconnected);
             return true;
         }
         catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or ObjectDisposedException)
-        { Dispose(); return false; }
+        {
+            SetupProblem = "Cannot reach the Linux key helper. Install the matching system helper and enable zetl-key-helper.socket, then reconnect shortcuts.";
+            Dispose(); return false;
+        }
     }
 
     public bool TrySend(KeyHelperMessage message)
@@ -62,6 +70,8 @@ internal sealed class ZetlUnixKeyHelperTransport : IZetlKeyHelperTransport
                 received(message.Value);
             }
         }
+        catch (InvalidDataException)
+        { SetupProblem = "The Linux key helper sent an incompatible or invalid protocol packet. Install the helper bundled with this app, then reconnect shortcuts."; }
         catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or ObjectDisposedException) { }
         // A failing desktop callback must also tear down the connection, so the
         // helper cannot keep publishing to an abandoned reader task.

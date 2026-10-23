@@ -22,7 +22,9 @@ internal sealed class ZetlHelperGestureSource(
     private int holdDelay = (int)configuration.HoldDelay.TotalMilliseconds;
     private int repeatDelay = (int)configuration.RepeatSuppressionDelay.TotalMilliseconds;
     private bool started, ready, closed;
+    private bool acceptedHello;
     public string? SetupProblem { get; private set; }
+    public bool CanRetryStartup => callbacks is not null && !Volatile.Read(ref acceptedHello) && transport.SetupProblem is null;
 
     public void SetContextProvider(Func<ZetlHelperPolicy> provider) => capturePolicy = provider;
 
@@ -48,14 +50,14 @@ internal sealed class ZetlHelperGestureSource(
         {
             if (!transport.Start(Receive, Disconnect))
             {
-                SetupProblem = "Cannot connect to the trusted Linux key helper. Check that the matching system service is installed and running.";
+                SetupProblem = transport.SetupProblem ?? "Cannot connect to the trusted Linux key helper. Install the matching system helper, then reconnect shortcuts.";
                 Disconnect(); return false;
             }
         }
         catch (Exception ex) { log($"Key helper connection failed: {ex.GetType().Name}."); Disconnect(); return false; }
         if (!Command(new(KeyHelperMessageKind.Hello, Value: holdDelay, Extra: repeatDelay)).GetAwaiter().GetResult())
         { Disconnect(); return false; }
-        lock (gate) { if (closed) return false; ready = true; }
+        lock (gate) { if (closed) return false; Volatile.Write(ref acceptedHello, true); ready = true; }
         RefreshContext();
         lock (gate)
         {
@@ -221,7 +223,7 @@ internal sealed class ZetlHelperGestureSource(
             if (closed) return;
             closed = true;
             ready = false;
-            SetupProblem ??= "The key helper disconnected. Shortcuts are off until a new connection is established.";
+            SetupProblem ??= transport.SetupProblem ?? "The key helper disconnected or denied this session. Unlock the active desktop, check that the app and helper versions match, then reconnect shortcuts from Zetl's menu.";
             refresh?.Dispose();
             foreach (var reply in replies.Values) reply.Completion.TrySetResult(false);
             foreach (var gesture in active.Values)
@@ -229,6 +231,7 @@ internal sealed class ZetlHelperGestureSource(
             active.Clear();
             samples.Clear();
             transport.Dispose();
+            callbacks?.Disconnected?.Invoke(SetupProblem);
         }
     }
 

@@ -12,6 +12,18 @@ namespace ZETL;
 
 internal static class ZetlPlatformServices
 {
+    public static IZetlGestureSource CreateGestures(ChordlConfiguration config, IClipboard clipboard,
+        Action<string> log, bool allowInjectedInputForTesting,
+        Func<Func<int, bool, bool, bool, bool>, Func<int, bool, bool, bool, bool>> instrument)
+    {
+        if (OperatingSystem.IsLinux() && !allowInjectedInputForTesting)
+            return new ZetlReconnectableGestureSource(() =>
+                new ZetlHelperGestureSource(new ZetlUnixKeyHelperTransport(), config, log));
+        var keyboard = CreateKeyboard(log, allowInjectedInputForTesting);
+        return new ZetlLocalGestureSource(keyboard, config, clipboard.GetChangeToken, log,
+            handler => keyboard.Start(instrument(handler)));
+    }
+
     public static IKeyboardBackend CreateKeyboard(
         Action<string> log,
         bool allowInjectedInputForTesting)

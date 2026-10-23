@@ -16,6 +16,8 @@ internal interface IKeyHelperKeyboard : IDisposable
 internal sealed class KeyHelperService(Func<KeyHelperSeat?> seat,
     Func<IKeyHelperKeyboard> createKeyboard, Action<string> log, Func<double?>? readSuspendOffset = null)
 {
+    private Task connectionCompletion = Task.CompletedTask;
+    public Task ConnectionCompletion => Volatile.Read(ref connectionCompletion);
     public async Task RunAsync(Socket listener, CancellationToken cancellation)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
@@ -32,6 +34,7 @@ internal sealed class KeyHelperService(Func<KeyHelperSeat?> seat,
                 var session = new Session(socket, peer, seat, createKeyboard, log,
                     readSuspendOffset ?? LinuxKeyHelperIdentity.ReadSuspendOffset);
                 active = session.RunAsync(lifetime.Token);
+                Volatile.Write(ref connectionCompletion, active);
             }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }

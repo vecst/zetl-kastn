@@ -15,11 +15,13 @@ internal sealed record ZetlGestureCallbacks(
     Action<ChordlEventContext?, bool, TimeSpan?> Ended,
     Action<ChordlEventContext> NativeTap,
     Action<ChordlEventContext>? Cancelled = null,
-    Action<ChordlEventContext, bool>? HoldCounterStopped = null);
+    Action<ChordlEventContext, bool>? HoldCounterStopped = null,
+    Action<string>? Disconnected = null);
 
 internal interface IZetlGestureSource : IZetlChordSender, IDisposable
 {
     string? SetupProblem { get; }
+    bool CanRetryStartup => false;
     bool Start(ZetlGestureCallbacks callbacks);
     void UpdateTiming(int holdDelayMs, int repeatDelayMs);
     void RefreshContext() { }
@@ -31,6 +33,7 @@ internal interface IZetlGestureSource : IZetlChordSender, IDisposable
 // Dispose closes/cancels without joining the thread invoking a callback.
 internal interface IZetlKeyHelperTransport : IDisposable
 {
+    string? SetupProblem => null;
     bool Start(Action<ZETL.KeyHelper.KeyHelperMessage> received, Action disconnected);
     bool TrySend(ZETL.KeyHelper.KeyHelperMessage message);
 }

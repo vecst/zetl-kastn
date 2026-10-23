@@ -1,0 +1,51 @@
+[Unit]
+Description=Zetl keyboard helper
+Requires=zetl-key-helper.socket
+After=zetl-key-helper.socket systemd-logind.service systemd-modules-load.service
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/zetl-key-helper/zetl-key-helper
+User=zetl-key-helper
+Group=zetl-key-helper
+SupplementaryGroups=input
+WorkingDirectory=/
+UMask=0077
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=5s
+KillMode=control-group
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+# PrivateDevices would hide the keyboards this service must own.
+PrivateDevices=no
+DevicePolicy=closed
+DeviceAllow=char-input rw
+DeviceAllow=/dev/uinput rw
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+TasksMax=64
+LimitNOFILE=256
+# No EnvironmentFile/PAM/user settings are loaded. Strip dynamic-loader and
+# managed startup variables even if an administrator set them on the manager.
+UnsetEnvironment=LD_LIBRARY_PATH LD_PRELOAD LD_AUDIT LD_DEBUG LD_PROFILE GLIBC_TUNABLES DBUS_SYSTEM_BUS_ADDRESS DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR DOTNET_STARTUP_HOOKS DOTNET_ADDITIONAL_DEPS DOTNET_SHARED_STORE DOTNET_ROOT DOTNET_ROOT_X64 DOTNET_MODIFIABLE_ASSEMBLIES COMPlus_EnableDiagnostics DOTNET_EnableDiagnostics

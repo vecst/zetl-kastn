@@ -76,8 +76,8 @@ injection is the independent `IZetlChordSender` contract. `ZetlLocalGestureSourc
 keeps the existing raw backend and Chordl processor together; Windows retains
 its native hook and synchronous tap decision. `ZetlHelperGestureSource` consumes
 only gesture messages and can be supplied to the host without a raw backend.
-The normal Linux factory still selects the existing in-process backend.
-KH-03 supplies the transport/service; KH-04 installs it and switches that factory.
+At this stage the Linux factory still selected the in-process backend. KH-04
+now switches new builds to the helper; the installed copy is not migrated yet.
 
 The following design gates are implemented and covered by the tests below:
 
@@ -255,23 +255,85 @@ The shared source list also builds its separate NativeAOT kernel test harness.
 
 ## KH-04: Installation and migration
 
-- Root-owned NativeAOT executable, dedicated service account, minimal input
-  device access, restrictive systemd unit, no user-controlled environment or
-  executable/configuration inputs. Audit dynamic-library loading as well.
-- Ship a versioned protocol and clear mismatch/setup diagnostics.
-- Add package/AppImage helper installation, update, rollback, and uninstall.
-  Aeryn's SSH account currently cannot use noninteractive sudo; privileged
-  installation needs a separate attended deployment step after testing.
-- Select `ZetlHelperGestureSource(new ZetlUnixKeyHelperTransport(), ...)` in
-  the normal Linux host after installation is available. Define reconnect and
-  setup/mismatch UX; disconnected sources stay off until a new source/connection
-  is created. The current desktop factory deliberately remains on the old backend
-  until this installation/migration step lands.
-- Only after the service works, remove the desktop user's `input` membership
-  and broad uinput rule. Verify that the desktop app and another unprivileged
-  process cannot open input devices while shortcuts still work.
-- Decide whether a physical-device developer fallback remains; never silently
-  fall back to broad device access in the normal installed application.
+Implementation prepared October 23, 2026. **Attended system installation,
+physical testing, and human-account permission migration remain open.**
+
+- New Linux builds select the trusted helper source. Missing/invalid/incompatible
+  helpers produce setup guidance; there is no implicit raw fallback. The existing
+  `--allow-injected-input-for-testing` switch still needs a disposable profile
+  and explicitly selects the developer backend. Windows keeps its local hook.
+- Disconnection cancels pending gestures, marks the tray off, and leaves a
+  **Reconnect Shortcuts** menu action. Reconnect disposes the prior source and
+  makes a fresh connection/context. An explicit reconnect can retry a closing
+  service up to three times, only before Hello was accepted. An armed connection
+  is never retried automatically; panic, lock/session loss, and unknown disconnects
+  stay off until the user reconnects. Injection failures are never retried.
+- The standalone NativeAOT payload includes service/socket units, sysusers,
+  module-load and dedicated uinput rules, installer, license, and an exact
+  SHA256 manifest. Both the Linux bundle and AppImage include it. AppImage
+  entrypoints cover installation, status, rollback, and uninstall without needing
+  to keep an AppImage mounted while the privileged service runs.
+- Installation uses `/usr/libexec/zetl-key-helper` and root-owned `/etc` assets.
+  It refuses symlink/writable destinations and unmanaged conflicting assets,
+  stages before swapping, keeps a previous payload, and restores files/history
+  after a failed swap. Live recovery also attempts to restore service enablement
+  and saved uinput ownership/ACLs. A locked system account is created, never a
+  human device-group grant. Existing login accounts cannot be reused as the helper.
+- The unit drops capabilities and uses NoNewPrivileges, ProtectSystem/Home,
+  PrivateTmp/Network, AF_UNIX-only sockets, device cgroup restrictions, MDWE,
+  a syscall filter, and task/fd limits. Only input character devices and uinput
+  are allowed beyond standard pseudo-devices. PrivateDevices is deliberately
+  disabled because it hides the required hardware. Loader/managed-startup/D-Bus
+  address variables are stripped; no user EnvironmentFile or settings are loaded.
+- Library audit: no RPATH/RUNPATH, only libc/libm/ELF loader in DT_NEEDED;
+  libsystemd and its system dependencies are loaded for public identity/udev APIs.
+  An isolated startup exposed implicit ICU loading despite NativeAOT. Invariant
+  globalization removes it from the daemon and both ASCII-only harnesses.
+  The boundary harness's end-of-run working set fell from about 36.5 MiB to
+  about 7.2 MiB; this is still a short-lived harness, not an idle-service benchmark.
+- `Zetl --audit-linux-input-access` opens/closes handles without reading events,
+  grabbing keyboards, or creating uinput devices. It distinguishes remaining
+  keyboard-read and uinput-write grants and fails inconclusively on missing
+  metadata. The migration guide requires a fresh login/restart and successful
+  helper shortcuts alongside denied direct device access.
+
+### Validation and remaining gates
+
+- Full Windows Release suite: **1,977 passed, 37 platform/probe skips, zero
+  failures**. **123** helper/reconnect/tray/audit cases pass on AerynOS, including
+  native replay/injection, explicit reconnect and armed-session retry guards,
+  protocol diagnostics, factory selection, and permission-audit outcomes.
+- Both invariant-globalization NativeAOT harnesses build without AOT/trim
+  warnings and retain all **20** boundary and **119** synthetic kernel checks.
+  Test fixtures now wait for complete session cleanup, not just a backend-dispose
+  callback, before claiming a replacement can connect.
+- **13** rootless offline installer tests cover install/update/rollback/uninstall,
+  manifest tampering, unsafe/unmanaged destinations, account collisions, systemd
+  unit verification, and a real read-only-mount failure after the payload swap.
+  Recovery preserves both the active payload and its previous rollback history.
+- **5** isolated production-bootstrap scenarios run the real installed daemon
+  under its staged non-root uid, with root-owned fixed-path listener/fd 3 and
+  executable-memory protection. They verify root listener peer credentials,
+  metadata denial, orderly SIGTERM/SIGINT/SIGHUP, and rejection of writable
+  executable/socket parents. The chroot has no input/uinput devices or logind
+  session and cannot authorize a desktop client. These do not execute the full
+  systemd sandbox on host hardware.
+- The full bundle and AppImage publish successfully. **4** AppImage checks cover
+  both app versions, offline helper install/update/status, rollback, and uninstall.
+  Build-only CLI calls use isolated extraction caches and never launch a GUI.
+- Evidence is in ignored `artifacts/analysis/key-helper-kh04/` and
+  `artifacts/test-results/key-helper-kh04/`; remote build directory
+  `/tmp/zetl-key-helper-kh04.b7z5rh`. Aeryn still runs its original Zetl process;
+  no live service, user group, device rule/ACL, or profile was changed.
+- **Still required:** attended sudo installation; actual unit sandbox and udev
+  behavior; physical keyboard/clipboard/focus checks; removing legacy input-group
+  access and the old broad rule; restart and audit as the normal user; actual
+  lock/switch/sleep/compositor lifecycle checks. Do not call the permission
+  migration complete based on isolated tests.
+
+Use [the attended test session](linux-key-helper-test-session.md) when available.
+The installer supports an offline `--root=DIR` image for packaging/tests;
+rootless user namespaces let these tests run without host administrator access.
 
 ## KH-05: Hardware and release gate
 
