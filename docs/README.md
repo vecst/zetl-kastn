@@ -64,6 +64,9 @@ Ideas not yet committed to any roadmap are collected in [`ideas.md`](ideas.md).
 
 ## Focused Design Records
 
+- [`review-bucket-placement-notes.md`](review-bucket-placement-notes.md) — attended
+  JSON findings for nesting review/pass-through archives under their source;
+  deferred without behavior changes
 - [`code-reduction-pattern-audit.md`](code-reduction-pattern-audit.md) — cross-project
   repetition, behavior boundaries and ranked experiments for reducing total source
 - [`mutation-completion-tail-review.md`](mutation-completion-tail-review.md) — CR-05

@@ -280,6 +280,12 @@ leverage.
       lane's active project or the Journal (`GetCaptureHome`), held captures and
       quick notes to today's day, tapped copies to today's Capture child
       (59e92d8), and a fresh Journal's active bucket is today's day.)
+- [ ] Nest generated Replay Review and Passed Through buckets under their source
+      bucket. Attended Linux testing found both at the Journal project root;
+      pass-through currently shares one destination per project. Preserve IDs,
+      slips, undo, and custom destination choices when planning a migration.
+      Deferred at the user's request; see
+      [the JSON findings and follow-up decisions](review-bucket-placement-notes.md).
 - [x] Decode valid clipboard `data:image/...;base64,...` payloads into normalized
       image slips under the same MIME, dimension, and size validation used for
       clipboard and HTTP images; malformed or unsupported data URIs stay text.
