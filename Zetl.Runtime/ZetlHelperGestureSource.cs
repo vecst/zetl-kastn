@@ -13,6 +13,7 @@ internal sealed class ZetlHelperGestureSource(
     private readonly object gate = new();
     private readonly Dictionary<uint, PendingReply> replies = [];
     private readonly Dictionary<uint, Sample> samples = [];
+    private readonly Queue<uint> sampleOrder = [];
     private readonly Dictionary<uint, Gesture> active = [];
     private readonly TimeSpan timeout = acknowledgementTimeout ?? TimeSpan.FromSeconds(2);
     private Func<ZetlHelperPolicy>? capturePolicy;
@@ -78,7 +79,10 @@ internal sealed class ZetlHelperGestureSource(
                 var stamp = Stopwatch.GetTimestamp();
                 if (++nextSample == 0) { Disconnect(); return; }
                 samples.Add(nextSample, new(policy, stamp));
-                if (samples.Count > 256) samples.Remove(samples.First().Key);
+                // Dictionary enumeration reuses removed slots; track insertion
+                // order explicitly so eviction cannot discard the newest sample.
+                sampleOrder.Enqueue(nextSample);
+                if (sampleOrder.Count > 256) samples.Remove(sampleOrder.Dequeue());
                 var message = new KeyHelperMessage(KeyHelperMessageKind.SetContext, Value: policy.PasteLanes,
                     Extra: 250, Flags: policy.Measuring ? 8u : 0, ContextId: nextSample, Timestamp: stamp);
                 _ = Control(message);
@@ -230,6 +234,7 @@ internal sealed class ZetlHelperGestureSource(
                 if (gesture.Context is { } context && (!gesture.Ended || gesture.AwaitingHold)) callbacks?.Cancelled?.Invoke(context);
             active.Clear();
             samples.Clear();
+            sampleOrder.Clear();
             transport.Dispose();
             callbacks?.Disconnected?.Invoke(SetupProblem);
         }

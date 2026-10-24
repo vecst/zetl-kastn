@@ -347,6 +347,18 @@ physical testing, and human-account permission migration remain open.**
   the real helper has taken both physical Keychron keyboard nodes. Physical
   behavior is still awaiting the user's results. The original bundle/AppImage
   desktop executables do not yet contain this packet-reader correction.
+- Ordinary physical typing passed on the Keychron keyboard, including nearly
+  every key except the function keys. Timing then exposed an unintended client
+  disconnect after roughly 13 seconds: dictionary enumeration was being used
+  as insertion order when evicting the 256-sample context history. Reused slots
+  caused newly received context samples to be discarded, so the next gesture
+  failed its context match. A bounded FIFO now selects the oldest ID to evict.
+  Regression cases at 300 and 1,024 refreshes fail before the fix and pass after;
+  all 126 targeted Linux cases pass (Windows: 113 pass, 13 Linux skips).
+  The corrected attended client is under `client-history-fix` in the same test
+  directory. Its full physical timing/capture checks are still pending.
+  The live diagnostic helper now logs one release reason away from input
+  callbacks; its NativeAOT build, 35 service cases, and 13 installer cases pass.
 - **Still required:** physical keyboard/clipboard/focus checks; removing legacy input-group
   access and the old broad rule; restart and audit as the normal user; actual
   lock/switch/sleep/compositor lifecycle checks. Do not call the permission

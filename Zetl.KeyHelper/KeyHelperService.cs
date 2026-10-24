@@ -60,11 +60,14 @@ internal sealed class KeyHelperService(Func<KeyHelperSeat?> seat,
         private long sessionGeneration;
         private long policyExpiry;
         private int revoked;
+        private string revocationReason = "client connection ended";
         private readonly double? suspendOffset = readSuspendOffset();
 
         // Never take the owner/engine lock here: this can run inside Chordl on
         // the input thread. Cleanup/join belongs to RunAsync's finally block.
-        private void Revoke()
+        private void Revoke() => Revoke(Volatile.Read(ref revocationReason));
+
+        private void Revoke(string reason)
         {
             if (Interlocked.Exchange(ref revoked, 1) != 0) return;
             // Cancellation can run await continuations inline. Move even that
@@ -79,19 +82,29 @@ internal sealed class KeyHelperService(Func<KeyHelperSeat?> seat,
                     outgoing.Writer.TryComplete();
                 }
                 finally { shutdownSignaled.TrySetResult(); }
+                // Never write to the journal on the input callback or delay
+                // releasing devices while a diagnostic sink is blocked.
+                try { log($"Key helper connection released: {reason}."); }
+                catch { }
             });
         }
 
         private bool Live()
         {
+            if (Volatile.Read(ref revoked) != 0) return false;
             var current = seat();
             var offset = readSuspendOffset();
-            return Volatile.Read(ref revoked) == 0 && KeyHelperAuthorization.Allows(peer, current)
-                && offset.HasValue && suspendOffset.HasValue && Math.Abs(offset.Value - suspendOffset.Value) < 100
-                && current!.SessionId == Volatile.Read(ref sessionId)
-                && current.Generation == Volatile.Read(ref sessionGeneration)
-                && (Volatile.Read(ref policyExpiry) == 0 || Stopwatch.GetTimestamp() < Volatile.Read(ref policyExpiry));
+            if (!KeyHelperAuthorization.Allows(peer, current)) return Invalid("desktop authorization unavailable or denied");
+            if (!offset.HasValue || !suspendOffset.HasValue) return Invalid("suspend clock unavailable");
+            if (!(Math.Abs(offset.Value - suspendOffset.Value) < 100)) return Invalid("suspend clock changed");
+            if (current!.SessionId != Volatile.Read(ref sessionId)
+                || current.Generation != Volatile.Read(ref sessionGeneration)) return Invalid("desktop authorization generation changed");
+            if (Volatile.Read(ref policyExpiry) != 0 && Stopwatch.GetTimestamp() >= Volatile.Read(ref policyExpiry))
+                return Invalid("desktop context lease expired");
+            return true;
         }
+
+        private bool Invalid(string reason) { Volatile.Write(ref revocationReason, reason); return false; }
 
         private bool Publish(KeyHelperMessage message)
         {
@@ -116,7 +129,8 @@ internal sealed class KeyHelperService(Func<KeyHelperSeat?> seat,
                 sessionGeneration = initialSeat.Generation;
                 if (!Live()) return;
                 engine = new(hello.Value.Value, hello.Value.Extra,
-                    (key, shift) => Live() && keyboard?.SendChord(key, shift) == true, Publish, Revoke);
+                    (key, shift) => Live() && keyboard?.SendChord(key, shift) == true, Publish,
+                    () => Revoke("gesture engine requested release"));
                 writer = WriteAsync(stream);
                 watchdog = WatchAsync();
                 if (!Publish(new(KeyHelperMessageKind.Ready, hello.Value.Id))) return;
@@ -143,7 +157,7 @@ internal sealed class KeyHelperService(Func<KeyHelperSeat?> seat,
                                     {
                                         if (Live()) return engine.HandleKeyEvent(key, down, up, repeat);
                                         Revoke(); return false;
-                                    }, Revoke)) return;
+                                    }, () => Revoke("keyboard backend stopped"))) return;
                             }
                             break;
                         case KeyHelperMessageKind.SendChord:
@@ -165,7 +179,7 @@ internal sealed class KeyHelperService(Func<KeyHelperSeat?> seat,
                 }
             }
             catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or ObjectDisposedException)
-            { }
+            { Invalid($"connection read ended ({ex.GetType().Name})"); }
             catch (Exception ex) { log($"Key helper session failed: {ex.GetType().Name}."); }
             finally
             {

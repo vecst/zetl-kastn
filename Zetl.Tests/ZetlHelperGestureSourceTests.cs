@@ -10,6 +10,21 @@ namespace ZETL.Tests;
 public sealed class ZetlHelperGestureSourceTests
 {
     [Theory]
+    [InlineData(300)]
+    [InlineData(1024)]
+    public void TimingStillReceivesGesturesAfterContextHistoryRollsOver(int refreshes)
+    {
+        using var fixture = new Fixture();
+        fixture.Measuring = true;
+        for (var i = 0; i < refreshes; i++) fixture.Source.RefreshContext();
+        fixture.Tap('C');
+        Assert.Null(fixture.Source.SetupProblem);
+        Assert.False(fixture.Transport.Disposed);
+        Assert.NotNull(fixture.LastDuration);
+        Assert.Empty(fixture.Presses);
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]
