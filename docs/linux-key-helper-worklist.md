@@ -356,9 +356,15 @@ physical testing, and human-account permission migration remain open.**
   Regression cases at 300 and 1,024 refreshes fail before the fix and pass after;
   all 126 targeted Linux cases pass (Windows: 113 pass, 13 Linux skips).
   The corrected attended client is under `client-history-fix` in the same test
-  directory. Its full physical timing/capture checks are still pending.
+  directory. Physical timing now passes all 10 taps and 10 holds, with 275 ms
+  selected and no disconnect past the history boundary. Held Ctrl+X also opens
+  one blank quick note, saves with Ctrl+Enter, and advances the tour correctly.
+  The user completed the full tour successfully, including copy capture,
+  cut dismissal/restoration, Board, and Compose. Replay and the remaining
+  Shift/lifecycle checks are still in progress.
   The live diagnostic helper now logs one release reason away from input
   callbacks; its NativeAOT build, 35 service cases, and 13 installer cases pass.
+  The full updated Windows suite passes: 1,981 tests, 37 expected skips, no failures.
 - **Still required:** physical keyboard/clipboard/focus checks; removing legacy input-group
   access and the old broad rule; restart and audit as the normal user; actual
   lock/switch/sleep/compositor lifecycle checks. Do not call the permission
