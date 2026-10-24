@@ -130,9 +130,9 @@ cleanup() {
         if [ "$offline" = 0 ]; then
             systemctl daemon-reload || true
             udevadm control --reload-rules || true
-            if [ -f "$lock/uinput.acl" ]; then setfacl --restore="$lock/uinput.acl" || true; fi
+            if [ -f "$lock/uinput.acl" ]; then setfacl -P --restore="$lock/uinput.acl" || true; fi
             if [ "$socket_enabled" = 1 ]; then systemctl enable zetl-key-helper.socket || true;
-            else systemctl disable zetl-key-helper.socket || true; fi
+            elif [ -f "$units/zetl-key-helper.socket" ]; then systemctl disable zetl-key-helper.socket || true; fi
             if [ "$socket_running" = 1 ]; then systemctl start zetl-key-helper.socket || true; fi
             if [ "$service_running" = 1 ]; then systemctl start zetl-key-helper.service || true; fi
         fi
@@ -231,8 +231,10 @@ else
     udevadm control --reload-rules
     udevadm trigger --action=change /sys/class/misc/uinput
     udevadm settle --timeout=5
-    # Existing named ACLs can outlive the rule that previously granted them.
-    setfacl -b /dev/uinput
+    # Existing named ACLs can outlive their rule. chmod/udev changes the ACL mask,
+    # not the underlying group entry, so merely removing the mask with -b can
+    # turn mode 0660 into 0600. Replace the ACL with the intended base entries.
+    setfacl --set=u::rw-,g::rw-,o::--- /dev/uinput
     [ "$(stat -c '%U:%G:%a' /dev/uinput)" = root:zetl-key-helper:660 ] || die "The uinput permission rule did not take effect."
     systemctl daemon-reload
     systemctl enable --now zetl-key-helper.socket

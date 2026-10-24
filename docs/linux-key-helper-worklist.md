@@ -323,10 +323,31 @@ physical testing, and human-account permission migration remain open.**
   Build-only CLI calls use isolated extraction caches and never launch a GUI.
 - Evidence is in ignored `artifacts/analysis/key-helper-kh04/` and
   `artifacts/test-results/key-helper-kh04/`; remote build directory
-  `/tmp/zetl-key-helper-kh04.b7z5rh`. Aeryn still runs its original Zetl process;
-  no live service, user group, device rule/ACL, or profile was changed.
-- **Still required:** attended sudo installation; actual unit sandbox and udev
-  behavior; physical keyboard/clipboard/focus checks; removing legacy input-group
+  `/tmp/zetl-key-helper-kh04.b7z5rh`. The original unattended validation did not
+  change live services, human groups, device permissions, or the app profile.
+- Attended installation on Aeryn exposed an ACL migration bug: udev's mode 0660
+  can coexist with an ACL group entry of `---` and a mask of `rw-`. Removing named
+  entries with `setfacl -b` then produces mode 0600. The installer now replaces
+  the ACL with the intended three base entries and uses physical ACL restoration
+  on rollback. A disposable-file reproduction and all 13 installer tests pass.
+  The live retry succeeded: socket/service are active, `/dev/uinput` is
+  `root:zetl-key-helper:660`, and no named user ACL remains. A disposable-profile
+  client is running for physical checks; the user's installed desktop copy,
+  real profile, and human group memberships have not been replaced.
+  The staged directory bundle contains this installer correction; the earlier
+  AppImage still needs rebuilding before it is used for attended installation.
+- The first graphical client then exposed synchronization-context capture in
+  the packet reader: synchronous desktop startup blocked the UI thread while
+  both asynchronous read continuations could require that same thread. Both
+  reads now avoid capturing the caller's context. Two regression cases time out
+  before the fix and pass afterward, covering delayed first-byte and remainder
+  reads. Targeted checks pass on Linux (96) and Windows (83, 13 Linux skips).
+  A separately published test client under
+  `/home/lukas/zetl-test-desk-20261024/client-fix` now completes the live handshake;
+  the real helper has taken both physical Keychron keyboard nodes. Physical
+  behavior is still awaiting the user's results. The original bundle/AppImage
+  desktop executables do not yet contain this packet-reader correction.
+- **Still required:** physical keyboard/clipboard/focus checks; removing legacy input-group
   access and the old broad rule; restart and audit as the normal user; actual
   lock/switch/sleep/compositor lifecycle checks. Do not call the permission
   migration complete based on isolated tests.

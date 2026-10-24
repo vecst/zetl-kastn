@@ -117,9 +117,11 @@ internal static class KeyHelperProtocol
 
     public static async ValueTask<KeyHelperMessage?> ReadAsync(Stream stream, CancellationToken cancellationToken)
     {
+        // Desktop startup waits for Hello on the UI thread. Packet reads must
+        // finish without scheduling their continuation back onto that thread.
         var packet = new byte[PacketSize];
-        if (await stream.ReadAsync(packet.AsMemory(0, 1), cancellationToken) == 0) return null;
-        await stream.ReadExactlyAsync(packet.AsMemory(1), cancellationToken);
+        if (await stream.ReadAsync(packet.AsMemory(0, 1), cancellationToken).ConfigureAwait(false) == 0) return null;
+        await stream.ReadExactlyAsync(packet.AsMemory(1), cancellationToken).ConfigureAwait(false);
         if (!TryRead(packet, out var message)) throw new InvalidDataException("Invalid key-helper packet.");
         return message;
     }

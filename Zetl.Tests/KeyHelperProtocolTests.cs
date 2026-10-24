@@ -121,6 +121,29 @@ public sealed class KeyHelperProtocolTests
         Assert.Equal(KeyHelperProtocol.PacketSize, invalid.Position);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PacketReadsDoNotNeedTheCallingUiThread(bool firstByteAvailable)
+    {
+        var message = new KeyHelperMessage(KeyHelperMessageKind.Ready, 1);
+        var packet = new byte[KeyHelperProtocol.PacketSize];
+        KeyHelperProtocol.Write(packet, message);
+        using var stream = new GatedStream(packet, firstByteAvailable);
+        var ui = new UnpumpedContext();
+        var previous = SynchronizationContext.Current;
+        Task<KeyHelperMessage?> read;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(ui);
+            read = KeyHelperProtocol.ReadAsync(stream, default).AsTask();
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+        stream.Release();
+        try { Assert.Equal(message, await read.WaitAsync(TimeSpan.FromSeconds(2))); }
+        finally { ui.Drain(); }
+    }
+
     private static KeyHelperMessage Event(KeyHelperMessageKind kind, uint id, int key, uint flags = 0, int extra = 0) =>
         new(kind, id, key, extra, flags, GestureId: 1, ContextId: 1, Timestamp: 1);
 
@@ -128,5 +151,30 @@ public sealed class KeyHelperProtocolTests
     {
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
             base.ReadAsync(buffer[..Math.Min(1, buffer.Length)], cancellationToken);
+    }
+
+    private sealed class GatedStream(byte[] bytes, bool firstByteAvailable) : MemoryStream(bytes)
+    {
+        private readonly TaskCompletionSource released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int reads;
+        public void Release() => released.TrySetResult();
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            Interlocked.Increment(ref reads) == (firstByteAvailable ? 2 : 1)
+                ? new(ReadWhenReleased(buffer, cancellationToken)) : base.ReadAsync(buffer, cancellationToken);
+        private async Task<int> ReadWhenReleased(Memory<byte> buffer, CancellationToken cancellationToken)
+        {
+            await released.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return await base.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private sealed class UnpumpedContext : SynchronizationContext
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<(SendOrPostCallback Callback, object? State)> pending = new();
+        public override void Post(SendOrPostCallback callback, object? state) => pending.Enqueue((callback, state));
+        public void Drain()
+        {
+            while (pending.TryDequeue(out var work)) work.Callback(work.State);
+        }
     }
 }
