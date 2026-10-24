@@ -255,6 +255,9 @@ The shared source list also builds its separate NativeAOT kernel test harness.
 
 ## KH-04: Installation and migration
 
+**Deployment and permission migration verified on AerynOS/KDE Wayland on
+October 24, 2026.** The additional hardware/platform matrix remains KH-05.
+
 Implementation prepared October 23, 2026. **Attended system installation,
 physical testing, and human-account permission migration remain open.**
 
@@ -332,10 +335,10 @@ physical testing, and human-account permission migration remain open.**
   on rollback. A disposable-file reproduction and all 13 installer tests pass.
   The live retry succeeded: socket/service are active, `/dev/uinput` is
   `root:zetl-key-helper:660`, and no named user ACL remains. A disposable-profile
-  client is running for physical checks; the user's installed desktop copy,
-  real profile, and human group memberships have not been replaced.
-  The staged directory bundle contains this installer correction; the earlier
-  AppImage still needs rebuilding before it is used for attended installation.
+  client was used before the persistent installation and membership migration
+  described below.
+  The first directory-bundle retry contained this installer correction; the
+  complete corrected packages have since been rebuilt as described below.
 - The first graphical client then exposed synchronization-context capture in
   the packet reader: synchronous desktop startup blocked the UI thread while
   both asynchronous read continuations could require that same thread. Both
@@ -345,8 +348,8 @@ physical testing, and human-account permission migration remain open.**
   A separately published test client under
   `/home/lukas/zetl-test-desk-20261024/client-fix` now completes the live handshake;
   the real helper has taken both physical Keychron keyboard nodes. Physical
-  behavior is still awaiting the user's results. The original bundle/AppImage
-  desktop executables do not yet contain this packet-reader correction.
+  behavior was then checked in the attended steps below. The initial bundle and
+  AppImage lacked this packet-reader correction; the rebuilt packages include it.
 - Ordinary physical typing passed on the Keychron keyboard, including nearly
   every key except the function keys. Timing then exposed an unintended client
   disconnect after roughly 13 seconds: dictionary enumeration was being used
@@ -360,15 +363,49 @@ physical testing, and human-account permission migration remain open.**
   selected and no disconnect past the history boundary. Held Ctrl+X also opens
   one blank quick note, saves with Ctrl+Enter, and advances the tour correctly.
   The user completed the full tour successfully, including copy capture,
-  cut dismissal/restoration, Board, and Compose. Replay and the remaining
-  Shift/lifecycle checks are still in progress.
+  cut dismissal/restoration, Board, and Compose. The user also verified Replay,
+  the Shift lane, alternating dual Replay, and Shift pass-through. Both-Shifts +
+  Escape releases typing and leaves shortcuts off until explicit reconnect;
+  lock/unlock also revokes access and requires explicit reconnect. The user
+  verified both behaviors, and the helper journal confirms both releases.
   The live diagnostic helper now logs one release reason away from input
   callbacks; its NativeAOT build, 35 service cases, and 13 installer cases pass.
   The full updated Windows suite passes: 1,981 tests, 37 expected skips, no failures.
-- **Still required:** physical keyboard/clipboard/focus checks; removing legacy input-group
-  access and the old broad rule; restart and audit as the normal user; actual
-  lock/switch/sleep/compositor lifecycle checks. Do not call the permission
-  migration complete based on isolated tests.
+- Both complete packages were rebuilt from clean commit `0405993`: Zetl and
+  Kastn identify `1.0.0-rc.3.1+0405993b58809ca2fab63347898dd8880b21124c` in
+  the directory bundle and AppImage. The fresh payload passes all 13 offline
+  installer checks, 5 isolated production-bootstrap scenarios, and 4 AppImage
+  entrypoint checks. These packages include the ACL, packet-read, history FIFO,
+  and release-diagnostic changes.
+- The persistent desktop installation and matching system helper are now updated
+  to that build. Before replacement, the old application, real profile, and
+  desktop integration were backed up to
+  `/home/lukas/zetl-backup-before-key-helper-20261024.6QNGtq`; archive checksums
+  pass. A profile-file digest confirms the desktop installer did not alter the
+  real profile. Existing autostart was preserved. The user verified normal-profile
+  holdcuts before migration.
+- `gpasswd -d lukas input` succeeded. No old `/etc/udev/rules.d/70-zetl-uinput.rules`
+  was present; the helper's dedicated systemd supplementary input group remains.
+  After the user's reboot (boot ID `87565988-51af-4645-b320-bd456606a2c5`), a fresh
+  non-root SSH process has no `input` membership. The installed app's access audit
+  returns **0**: reads of supported keyboard nodes event25/event10/event6 are
+  denied, and writes to the existing `/dev/uinput` are denied. Its base ACL is
+  `root:zetl-key-helper:660`, with no named user grant. Zetl and the helper start
+  automatically, and the helper takes both physical Keychron nodes. The user
+  then confirms ordinary typing, copy/paste, and holdcuts work after reboot.
+- Validated packages survive the reboot under
+  `/home/lukas/zetl-test-desk-20261024/releases/` (bundle archive and AppImage).
+  A loopback-only conversation page at `http://127.0.0.1:8765` also returns at
+  login. Windows speech generation plus PipeWire playback and foot server were
+  used for attended instructions/terminal commands; the page has no shell-execution
+  endpoint. Build/test/install/migration evidence and an audit transcript are
+  saved under the ignored workspace analysis directory.
+- **Still required for KH-05:** actual suspend/resume, keyboard hotplug and held-key
+  startup/forced-termination cases, user switching/compositor restart, broader
+  desktop/X11 coverage, and the remaining release/security review. These are not
+  implied by the completed Aeryn permission migration. The separately observed
+  [review/pass-through placement issue](review-bucket-placement-notes.md) is
+  recorded for later work; its behavior and saved hierarchy were not changed.
 
 Use [the attended test session](linux-key-helper-test-session.md) when available.
 The installer supports an offline `--root=DIR` image for packaging/tests;

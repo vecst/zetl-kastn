@@ -1,13 +1,22 @@
 # Linux key helper: attended test session
 
-The KH-04 binaries are staged, not installed. The existing Zetl copy and the
-desktop account's groups/device rules have not been changed. Aeryn requires an
-interactive sudo password for the first system installation.
+Use this procedure for a staged helper installation and permission migration.
+Aeryn requires an interactive sudo password for the system installation. Keep
+the running desktop copy separate until the backup and test steps are complete.
+
+The October 24 Aeryn session completed installation, input-group removal, reboot,
+the direct-access audit, and post-reboot physical verification; see the
+[worklist results](linux-key-helper-worklist.md#validation-and-remaining-gates).
+Validated packages are preserved in
+`/home/lukas/zetl-test-desk-20261024/releases/`, and the pre-install backup is
+`/home/lukas/zetl-backup-before-key-helper-20261024.6QNGtq`.
 
 The disposable build is under
 `/tmp/zetl-key-helper-kh04.b7z5rh/artifacts/publish/`: `linux-x64/` contains the
-bundle and `linux-x64-appimage/` the AppImage. Confirm the version/commit before
-installing; these are local validation artifacts, not a published release.
+bundle and `linux-x64-appimage/` the AppImage. This original staging path may be
+cleared on reboot; replace the example directory below with your current extracted
+bundle. Confirm the version/commit before installing; these are local validation
+artifacts, not a published release.
 
 ## Establish a reversible baseline
 
