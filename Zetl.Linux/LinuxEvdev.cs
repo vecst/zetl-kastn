@@ -45,6 +45,9 @@ internal static class LinuxEvdev
     private const ulong EviocGrab = 0x40044590;
     private const ulong UiSetEvBit = 0x40045564;
     private const ulong UiSetKeyBit = 0x40045565;
+    private const ulong UiSetRelBit = 0x40045566;
+    private const ulong UiSetAbsBit = 0x40045567;
+    private const ulong UiAbsSetup = 0x401c5504;
     private const ulong UiDevCreate = 0x5501;
     private const ulong UiDevDestroy = 0x5502;
     private const int UinputUserDevSize = 1116;
@@ -73,22 +76,34 @@ internal static class LinuxEvdev
     }
 
     /// <summary>
-    /// True for an ordinary keyboard node: letter keys and Ctrl, and no pointer
-    /// axes. Combined keyboard/mouse nodes are left alone, since grabbing one
-    /// would also take the pointer.
+    /// True for a keyboard, optionally with wheel/volume controls. Nodes with
+    /// pointer coordinates or other unsupported axes are left alone.
     /// </summary>
     public static bool IsKeyboard(int descriptor)
     {
-        var types = ReadBits(descriptor, 0, 4);
-        if (!HasBit(types, EvKey) || HasBit(types, EvRel) || HasBit(types, EvAbs))
-        {
-            return false;
-        }
+        return LinuxKeyboardCapabilities.IsKeyboard(
+            MemoryMarshal.Cast<byte, ulong>(ReadBits(descriptor, 0, 8)),
+            MemoryMarshal.Cast<byte, ulong>(ReadBits(descriptor, EvKey, (KeyMax / 8) + 1)),
+            MemoryMarshal.Cast<byte, ulong>(ReadBits(descriptor, EvRel, 8)),
+            MemoryMarshal.Cast<byte, ulong>(ReadBits(descriptor, EvAbs, 8)));
+    }
 
-        var keys = ReadBits(descriptor, EvKey, (KeyMax / 8) + 1);
-        return HasBit(keys, LinuxKeyMap.KeyA)
-            && HasBit(keys, LinuxKeyMap.KeyC)
-            && HasBit(keys, LinuxKeyMap.KeyLeftCtrl);
+    public static LinuxKeyboardControls? GetKeyboardControls(int descriptor)
+    {
+        var relative = ReadBits(descriptor, EvRel, 8);
+        var absolute = ReadBits(descriptor, EvAbs, 8);
+        var controls = LinuxKeyboardCapabilities.RelativeControls.Where(code => HasBit(relative, code)).ToArray();
+        byte[]? volume = HasBit(absolute, LinuxKeyboardCapabilities.AbsoluteVolume)
+            ? GetVolumeInfo(descriptor) : null;
+        return controls.Length == 0 && volume is null ? null : new(controls, volume);
+    }
+
+    public static byte[] GetVolumeInfo(int descriptor)
+    {
+        var info = new byte[24]; // input_absinfo: value, minimum, maximum, fuzz, flat, resolution
+        if (ioctl_buffer(descriptor, ReadIoctl((byte)'E', 0x40 + LinuxKeyboardCapabilities.AbsoluteVolume, info.Length), info) < 0)
+            throw new IOException("Cannot read the keyboard's absolute volume metadata.");
+        return info;
     }
 
     /// <summary>Keys the kernel reports held on the device, or null if it cannot say.</summary>
@@ -157,7 +172,7 @@ internal static class LinuxEvdev
     /// Creates a uinput keyboard able to emit every key code. Returns its
     /// descriptor, or -errno when /dev/uinput cannot be opened or configured.
     /// </summary>
-    public static int CreateVirtualKeyboard(string name)
+    public static int CreateVirtualKeyboard(string name, LinuxKeyboardControls? controls = null)
     {
         var descriptor = open("/dev/uinput", WriteOnly | NonBlock | CloseOnExec);
         if (descriptor < 0) return -LinuxPosix.LastError;
@@ -183,6 +198,24 @@ internal static class LinuxEvdev
             BitConverter.TryWriteBytes(device.AsSpan(84), (ushort)0x1);
             BitConverter.TryWriteBytes(device.AsSpan(86), (ushort)1);
             WriteAll(descriptor, device);
+            if (controls is not null)
+            {
+                if (controls.Relative.Length > 0)
+                {
+                    if (ioctl_int(descriptor, UiSetEvBit, EvRel) < 0) return Fail();
+                    foreach (var code in controls.Relative)
+                        if (ioctl_int(descriptor, UiSetRelBit, code) < 0) return Fail();
+                }
+                if (controls.VolumeInfo is { } volume)
+                {
+                    if (ioctl_int(descriptor, UiSetEvBit, EvAbs) < 0
+                        || ioctl_int(descriptor, UiSetAbsBit, LinuxKeyboardCapabilities.AbsoluteVolume) < 0) return Fail();
+                    var setup = new byte[28]; // uinput_abs_setup: code, padding, input_absinfo
+                    BitConverter.TryWriteBytes(setup, LinuxKeyboardCapabilities.AbsoluteVolume);
+                    volume.CopyTo(setup, 4);
+                    if (ioctl_buffer(descriptor, UiAbsSetup, setup) < 0) return Fail();
+                }
+            }
             return ioctl_int(descriptor, UiDevCreate, 0) < 0 ? Fail() : descriptor;
         }
         catch (IOException)

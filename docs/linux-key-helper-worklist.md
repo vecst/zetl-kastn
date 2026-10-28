@@ -413,6 +413,13 @@ rootless user namespaces let these tests run without host administrator access.
 
 ## KH-05: Hardware and release gate
 
+The [October 27 Solus GNOME deployment](linux-solus-gnome-test-session.md)
+exposed a Logitech wireless keyboard with wheel/volume axes that the original
+keyboard-only filter skipped. The targeted accessory-forwarding fix passes the
+kernel probe and is installed there. The user confirms normal typing, mouse
+behavior, and Replay work. That machine's legacy input-group migration remains
+open, along with its broader lifecycle and Kastn regression checks.
+
 - Native typing and tap latency, held copy/cut, both lanes, Replay and Compose,
   custom timing, calibration, and focus behavior under actual use.
 - Multiple keyboard nodes, hotplug, held-key startup, exception, orderly stop,

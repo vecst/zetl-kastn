@@ -7,6 +7,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)..\Zetl.Linux\LinuxKeyboardSetup.cs" Link="LinuxKeyboardSetup.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)..\Zetl.Linux\LinuxKeyMap.cs" Link="LinuxKeyMap.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)..\Zetl.Linux\LinuxEvdev.cs" Link="LinuxEvdev.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)..\Zetl.Linux\LinuxKeyboardCapabilities.cs" Link="LinuxKeyboardCapabilities.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)..\Zetl.Linux\LinuxPosix.cs" Link="LinuxPosix.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)..\Zetl.Runtime\ZetlChordInjection.cs" Link="ZetlChordInjection.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)..\Zetl.Core\IKeyboardBackend.cs" Link="IKeyboardBackend.cs" />

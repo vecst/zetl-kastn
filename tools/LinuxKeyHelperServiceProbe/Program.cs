@@ -21,13 +21,14 @@ internal static class Probe
     private const ushort Ctrl = 29, B = 48, A = 30, LeftShift = 42, RightShift = 54, Escape = 1;
     public static async Task Run()
     {
-        foreach (var cause in new[] { "disconnect", "lock", "switch", "metadata", "expiry", "suspend", "panic", "termination", "seat" })
+        foreach (var cause in new[] { "controls", "disconnect", "lock", "switch", "metadata", "expiry", "suspend", "panic", "termination", "seat" })
         {
-            await using var fixture = new Fixture();
+            await using var fixture = new Fixture(withControls: cause == "controls");
             await fixture.Arm();
             Check(LinuxKeyHelperDeviceSeat.Allows(fixture.InputNode), "initialized synthetic keyboard belongs to seat0");
-            if (cause == "disconnect")
+            if (cause is "disconnect" or "controls")
             {
+                if (cause == "controls") fixture.CheckControls();
                 fixture.Key(A, 1); fixture.Key(A, 0);
                 Check(fixture.Read(2).SequenceEqual(new[] { (A, 1), (A, 0) }), "ordinary typing forwarded locally");
                 fixture.Key(Ctrl, 1); fixture.Key(B, 1); fixture.Key(B, 0); fixture.Key(Ctrl, 0);
@@ -53,6 +54,7 @@ internal static class Probe
                 var release = Task.Run(() => fixture.Read(1));
                 switch (cause)
                 {
+                    case "controls":
                     case "disconnect": fixture.Disconnect(); break;
                     case "lock": fixture.Seat = fixture.Seat! with { Unlocked = false }; break;
                     case "switch": fixture.Seat = fixture.Seat! with { SessionId = "other" }; break;
@@ -93,14 +95,21 @@ internal static class Probe
         private Task? reader, heartbeat;
         private LinuxKeyboardBackend? backend;
         private int output = -1;
+        private int controlsOutput = -1;
+        private readonly bool withControls;
         private uint request;
         public volatile bool Refresh = true, AllowDevice = true;
         public KeyHelperSeat? Seat = new("synthetic-unlocked", getuid(), true, true, true);
         public string InputNode { get; }
 
-        public Fixture()
+        public Fixture(bool withControls = false)
         {
-            input = LinuxEvdev.CreateVirtualKeyboard(name);
+            this.withControls = withControls;
+            var volume = new byte[24];
+            BitConverter.GetBytes(5).CopyTo(volume, 0);
+            BitConverter.GetBytes(100).CopyTo(volume, 8);
+            BitConverter.GetBytes(1).CopyTo(volume, 20);
+            input = LinuxEvdev.CreateVirtualKeyboard(name, withControls ? new([6, 12], volume) : null);
             if (input < 0) throw new IOException("Cannot create isolated uinput keyboard.");
             InputNode = Node(LinuxEvdev.GetVirtualSysName(input)!);
             listener.Bind(new UnixDomainSocketEndPoint(path)); listener.Listen(4);
@@ -126,6 +135,21 @@ internal static class Probe
             Check((await Receive())?.Kind == KeyHelperMessageKind.Result, "desktop context arms service");
             output = LinuxEvdev.OpenDevice(Node(backend!.VirtualSysName!));
             Check(output >= 0 && LinuxEvdev.Grab(output, true) == 0, "capture service output BEFORE injecting keys");
+            if (withControls)
+            {
+                var controlSysName = Directory.EnumerateDirectories("/sys/class/input", "input*")
+                    .Single(directory => File.ReadAllText(Path.Combine(directory, "name")).Trim() == name + " output controls 0");
+                controlsOutput = LinuxEvdev.OpenDevice(Node(Path.GetFileName(controlSysName)));
+                Check(controlsOutput >= 0 && LinuxEvdev.Grab(controlsOutput, true) == 0,
+                    "capture wheel/volume output BEFORE injecting controls");
+                var inputMetadata = LinuxEvdev.OpenDevice(InputNode);
+                try
+                {
+                    Check(inputMetadata >= 0 && LinuxEvdev.GetVolumeInfo(inputMetadata).SequenceEqual(LinuxEvdev.GetVolumeInfo(controlsOutput)),
+                        "absolute volume metadata preserved, including initial value and resolution");
+                }
+                finally { LinuxPosix.Close(inputMetadata); }
+            }
             await Until(() => logs.Any(line => line.Contains("took " + name, StringComparison.Ordinal)));
             Check(!InputIsFree(), "service owns only the synthetic input");
             reader = ReadEvents();
@@ -136,6 +160,31 @@ internal static class Probe
         {
             if (output < 0) throw new InvalidOperationException("No captured output: refusing test input.");
             WriteKey(key, value);
+        }
+
+        public void CheckControls()
+        {
+            if (controlsOutput < 0) throw new InvalidOperationException("No captured controls output.");
+            var expected = new[] {
+                new LinuxInputEvent(LinuxEvdev.EvRel, 6, -1),
+                new LinuxInputEvent(LinuxEvdev.EvRel, 12, -120),
+                new LinuxInputEvent(LinuxEvdev.EvAbs, LinuxKeyboardCapabilities.AbsoluteVolume, 42)
+            };
+            foreach (var inputEvent in expected) LinuxEvdev.Write(input, inputEvent);
+            LinuxEvdev.Write(input, LinuxInputEvent.Synchronize());
+            var received = new List<LinuxInputEvent>();
+            var scratch = new byte[LinuxEvdev.InputEventSize * 64];
+            var batch = new List<LinuxInputEvent>();
+            var timer = Stopwatch.StartNew();
+            while (received.Count < 4 && timer.Elapsed < TimeSpan.FromSeconds(3))
+            {
+                if (!LinuxPosix.Poll([controlsOutput], 20)[0]) continue;
+                if (LinuxEvdev.ReadEvents(controlsOutput, scratch, batch) < 0) break;
+                received.AddRange(batch);
+            }
+            Check(received.SequenceEqual(expected.Append(LinuxInputEvent.Synchronize())),
+                "wheel deltas and absolute volume forwarded in one complete frame");
+            Check(Read(1).Length == 0, "controls never become keyboard events");
         }
 
         private void WriteKey(ushort key, int value)
@@ -287,7 +336,7 @@ internal static class Probe
             if (reader is not null) await reader;
             if (heartbeat is not null) await heartbeat;
             ClearHeld();
-            LinuxPosix.Close(output); LinuxEvdev.DestroyVirtualKeyboard(input);
+            LinuxPosix.Close(controlsOutput); LinuxPosix.Close(output); LinuxEvdev.DestroyVirtualKeyboard(input);
             listener.Dispose(); File.Delete(path);
             Shutdown.Dispose(); clientStop.Dispose(); writes.Dispose();
         }

@@ -218,6 +218,12 @@ internal sealed class LinuxKeyboardBackend : IKeyboardBackend
                 if (!inputEvent.IsReport) continue;
                 source.Dropping = false;
                 router!.Resync(source.Id, LinuxEvdev.GetPressedKeys(source.Descriptor) ?? []);
+                if (source.Controls?.VolumeInfo is not null)
+                {
+                    LinuxEvdev.Write(source.ControlsDescriptor, new(LinuxEvdev.EvAbs,
+                        LinuxKeyboardCapabilities.AbsoluteVolume, BitConverter.ToInt32(LinuxEvdev.GetVolumeInfo(source.Descriptor))));
+                    LinuxEvdev.Write(source.ControlsDescriptor, LinuxInputEvent.Synchronize());
+                }
                 continue;
             }
 
@@ -228,6 +234,13 @@ internal sealed class LinuxKeyboardBackend : IKeyboardBackend
                 continue;
             }
 
+            if (source.ControlsDescriptor >= 0)
+            {
+                if (inputEvent.Type is LinuxEvdev.EvRel or LinuxEvdev.EvAbs)
+                    LinuxEvdev.Write(source.ControlsDescriptor, inputEvent);
+                else if (inputEvent.IsReport)
+                    LinuxEvdev.Write(source.ControlsDescriptor, inputEvent);
+            }
             router!.Route(source.Id, inputEvent);
         }
 
@@ -354,7 +367,28 @@ internal sealed class LinuxKeyboardBackend : IKeyboardBackend
 
             reportedDenied.Remove(node);
             deniedSince.Remove(node);
-            sources[node] = new Source(nextSourceId++, node, name, descriptor);
+            var source = new Source(nextSourceId++, node, name, descriptor);
+            try
+            {
+                source.Controls = LinuxEvdev.GetKeyboardControls(descriptor);
+                if (source.Controls is not null)
+                {
+                    // A separate keyboard-class output preserves accessory axes
+                    // without changing the shared keyboard's modifier/key state.
+                    // Only wheel/volume events go here; keys stay in the router.
+                    source.ControlsDescriptor = LinuxEvdev.CreateVirtualKeyboard($"{virtualDeviceName} controls {source.Id}", source.Controls);
+                    if (source.ControlsDescriptor < 0)
+                        throw new IOException("Cannot create the keyboard wheel/volume output.");
+                    source.ControlsSysName = LinuxEvdev.GetVirtualSysName(source.ControlsDescriptor);
+                }
+                sources[node] = source;
+            }
+            catch (IOException ex)
+            {
+                LinuxEvdev.DestroyVirtualKeyboard(source.ControlsDescriptor);
+                LinuxPosix.Close(descriptor);
+                log($"Linux keyboard: leaving {name} untouched: {ex.Message}");
+            }
         }
     }
 
@@ -368,6 +402,8 @@ internal sealed class LinuxKeyboardBackend : IKeyboardBackend
         var device = $"/sys/class/input/{node}/device";
         name = ReadSysfs($"{device}/name") ?? node;
         if (outputSysName is not null && Directory.Exists($"/sys/class/input/{outputSysName}/{node}")) return false;
+        if (sources.Values.Any(source => source.ControlsSysName is { } sysName
+            && Directory.Exists($"/sys/class/input/{sysName}/{node}"))) return false;
         if (name == virtualDeviceName) return false;
         if (!acceptDeviceName(name)) return false;
         if (acceptDevicePath is not null && !acceptDevicePath(Path.Combine(InputDirectory, node))) return false;
@@ -375,12 +411,9 @@ internal sealed class LinuxKeyboardBackend : IKeyboardBackend
 
         var keys = ParseBitmap(ReadSysfs($"{device}/capabilities/key"));
         var types = ParseBitmap(ReadSysfs($"{device}/capabilities/ev"));
-        return HasBit(types, LinuxEvdev.EvKey)
-            && !HasBit(types, LinuxEvdev.EvRel)
-            && !HasBit(types, LinuxEvdev.EvAbs)
-            && HasBit(keys, LinuxKeyMap.KeyA)
-            && HasBit(keys, LinuxKeyMap.KeyC)
-            && HasBit(keys, LinuxKeyMap.KeyLeftCtrl);
+        return LinuxKeyboardCapabilities.IsKeyboard(types, keys,
+            ParseBitmap(ReadSysfs($"{device}/capabilities/rel")),
+            ParseBitmap(ReadSysfs($"{device}/capabilities/abs")));
     }
 
     // Uinput keyboards live under /sys/devices/virtual. The device link is
@@ -418,9 +451,6 @@ internal sealed class LinuxKeyboardBackend : IKeyboardBackend
         return bits;
     }
 
-    private static bool HasBit(ulong[] bits, int bit) =>
-        bit / 64 < bits.Length && (bits[bit / 64] & (1UL << (bit % 64))) != 0;
-
     private void RemoveSource(Source source, string? reason)
     {
         if (source.Grabbed)
@@ -430,6 +460,7 @@ internal sealed class LinuxKeyboardBackend : IKeyboardBackend
         }
 
         LinuxPosix.Close(source.Descriptor);
+        LinuxEvdev.DestroyVirtualKeyboard(source.ControlsDescriptor);
         sources.Remove(source.Node);
         if (reason is not null) log($"Linux keyboard: {source.Name} ({source.Node}) is gone ({reason}).");
     }
@@ -441,6 +472,7 @@ internal sealed class LinuxKeyboardBackend : IKeyboardBackend
         {
             if (source.Grabbed) LinuxEvdev.Grab(source.Descriptor, enabled: false);
             LinuxPosix.Close(source.Descriptor);
+            LinuxEvdev.DestroyVirtualKeyboard(source.ControlsDescriptor);
         }
 
         sources.Clear();
@@ -467,6 +499,7 @@ internal sealed class LinuxKeyboardBackend : IKeyboardBackend
             {
                 if (source.Grabbed) LinuxEvdev.Grab(source.Descriptor, enabled: false);
                 LinuxPosix.Close(source.Descriptor);
+                LinuxEvdev.DestroyVirtualKeyboard(source.ControlsDescriptor);
             }
 
             sources.Clear();
@@ -489,6 +522,9 @@ internal sealed class LinuxKeyboardBackend : IKeyboardBackend
         public bool Grabbed { get; set; }
         public bool Dropping { get; set; }
         public bool AnnouncedWait { get; set; }
+        public LinuxKeyboardControls? Controls { get; set; }
+        public int ControlsDescriptor { get; set; } = -1;
+        public string? ControlsSysName { get; set; }
         public long? ClearSince { get; set; }
     }
 
