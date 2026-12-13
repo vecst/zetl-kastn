@@ -102,7 +102,7 @@ Zetl comes in two parts:
 ### Windows
 
 1. Download the latest `Zetl-…-win-x64.zip` from the
-   [Releases page](https://github.com/vecst/zetl-kastn/releases/latest).
+   [Releases page](https://github.com/vecst/zetl-kastn/releases).
 2. Extract the whole zip into a folder and keep its files together.
 3. Run `Zetl.exe`. Its icon appears in the notification area by the clock,
    and the tour opens. It's in the tray menu if you want it again.
@@ -117,14 +117,14 @@ unless Zetl is run as administrator too.
 ### Linux
 
 1. Download the latest `Zetl-…-linux-x86_64.AppImage` from the
-   [Releases page](https://github.com/vecst/zetl-kastn/releases/latest).
-2. Give Zetl keyboard access once: it needs to be in the `input` group and
-   able to use `/dev/uinput`. [Linux setup](docs/linux-setup.md) has the steps,
-   what they grant, and how to undo them.
-3. Make the AppImage executable and run it. Run it with `--kastn` for Kastn.
+   [Releases page](https://github.com/vecst/zetl-kastn/releases).
+2. Make the AppImage executable and install its matching system keyboard helper.
+   See [Linux setup](docs/linux-setup.md) for prerequisites, upgrade and rollback
+   steps, and how to remove old keyboard permissions after testing the helper.
+3. Run the AppImage as your regular desktop user. Use `--kastn` to open Kastn.
 
-The Linux version is newer than the Windows one. It's tested on KDE Plasma 6
-(Wayland), and checked on Sway and on GNOME 50 (Ubuntu 26.04). It uses the
+The helper-based Linux candidate has been tested on KDE Plasma 6 (Wayland),
+GNOME 50 (Wayland), and Cinnamon 6.6 (X11). It uses the
 desktop's clipboard-manager protocol where there is one (KDE, wlroots desktops)
 and X11's clipboard elsewhere (GNOME, X11 sessions).
 

@@ -126,7 +126,8 @@ copy_asset() {
     if [ -f "$2" ] && [ "$(stat -c '%u:%g:%a' "$2")" = 0:0:644 ]; then
         source_hash=$(sha256sum "$1")
         destination_hash=$(sha256sum "$2")
-        if [ "${source_hash%% *}" = "${destination_hash%% *}" ]; then return; fi
+        # A bare return can propagate the failure that entered the EXIT trap.
+        if [ "${source_hash%% *}" = "${destination_hash%% *}" ]; then return 0; fi
     fi
     install -o 0 -g 0 -m 644 "$1" "$2"
 }

@@ -4,12 +4,11 @@ Started October 23, 2026 on `codex/linux-key-helper`, following Priority 5 in
 [`linux-roadmap.md`](linux-roadmap.md). The goal is to remove the desktop
 user's need for the `input` group without changing Zetl's tap/hold behavior.
 
-## Current release checkpoint — November 18, 2026
+## Release checkpoint
 
 KH-01 through KH-04 are implemented, with deployment and permission migration
-verified on AerynOS. KH-05 is the current release gate. The latest version/tag
-remains `1.0.0-rc.3.1`; a version for the next helper-based Linux candidate has
-not been assigned.
+verified on AerynOS. `1.0.0-rc.3.2` is the first release candidate to ship the
+helper. KH-05 tracks the remaining hardware and installer qualification.
 
 - [x] AerynOS helper installation and removal of the desktop user's broad device
       access, with physical shortcuts verified.
@@ -29,9 +28,10 @@ not been assigned.
       and no helper restarts. Lukas also verified that panic release stays off
       across lock/unlock and explicit tray reconnect restores it. Unknown failures and session
       changes retain manual reconnect. Display power-off is not system suspend.
-- [ ] Finish physical lifecycle checks: suspend/resume on a suitable test setup,
-      additional-keyboard and held-key removal cases, held-key startup, forced
-      termination, user switching, and compositor restart.
+- [x] Verify normal suspend/resume and emergency release across sleep on Mint.
+- [ ] Finish physical lifecycle checks: additional-keyboard and held-key removal
+      cases, held-key startup, forced termination, user switching, and compositor
+      restart.
 - [ ] Verify the helper-based candidate across the intended desktop/session
       support matrix, including GNOME and X11, and complete desktop workflow,
       scaling, and Kastn regression checks.
@@ -523,9 +523,11 @@ suspend/resume and preserves physical panic release across sleep, with explicit
 manual reconnect afterward. Both full platform suites pass (2,059 cases each).
 See
 the deployment record for exact tests and retained installer-test limitations.
-Two offline installer rollback/failure-injection tests also fail on Mint against
-both original and corrected payloads; investigate those existing failures before
-claiming this platform's full installer gate passes.
+The two previously failing offline rollback cases exposed an installer cleanup
+bug: skipping an unchanged asset could return the status of the failed update
+and interrupt recovery. RC 3.2 returns success explicitly for an unchanged
+asset. All 21 Mint offline installer cases pass, including both failure
+injections and rollback to the actual protocol-3 helper.
 
 - Native typing and tap latency, held copy/cut, both lanes, Replay and Compose,
   custom timing, calibration, and focus behavior under actual use.
