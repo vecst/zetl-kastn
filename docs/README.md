@@ -19,6 +19,8 @@ implementation context.
   risks, cleanup sequencing, and acceptance gates
 
 - [`kastn-roadmap.md`](kastn-roadmap.md) — current Kastn/Zetl product work
+- [`kastn-layout-discussion.md`](kastn-layout-discussion.md) — top ribbon/editor
+  layout discussion, current controls, and grouping feedback
 - [`linux-roadmap.md`](linux-roadmap.md) — current Linux platform work
 - [`linux-key-helper-worklist.md`](linux-key-helper-worklist.md) — removal of
   account-wide input access through a dedicated key helper, with staged gates
@@ -26,6 +28,14 @@ implementation context.
   helper deployment, desktop checks, permission migration, and recovery
 - [`linux-solus-gnome-test-session.md`](linux-solus-gnome-test-session.md) — Solus
   GNOME deployment, Logitech wheel/volume compatibility, and Replay verification
+- [`linux-startup-repair-2026-11-18.md`](linux-startup-repair-2026-11-18.md) — AerynOS
+  startup recovery and persistent helper installation after `/usr` replacement
+- [`linux-bazzite-test-session.md`](linux-bazzite-test-session.md) — current helper
+  deployment on Bazzite with SELinux enforcing and a read-only OS image
+- [`linux-ubuntu-test-session.md`](linux-ubuntu-test-session.md) — fresh Ubuntu
+  GNOME Wayland deployment and attended test progress
+- [`linux-mint-test-session.md`](linux-mint-test-session.md) — Cinnamon X11 tour,
+  reboot/autostart, and systemd 255 uinput ACL finding
 - [`linux-gnome-clipboard.md`](linux-gnome-clipboard.md) — plan for GNOME's
   clipboard through a Shell extension and D-Bus, with Clipman as prior art
 - [`linux-setup.md`](linux-setup.md) — installing Zetl on Linux, keyboard

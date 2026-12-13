@@ -51,18 +51,8 @@ internal partial class MainWindow : Window
         new KastnRenderKindItem("table", "Table"),
         new KastnRenderKindItem("latex", "LaTeX Block")
     ];
-    private static readonly IReadOnlyList<KastnFontFamilyItem> FontFamilyChoices =
-    [
-        new("", "Default font"),
-        new("Arial", "Arial"),
-        new("Calibri", "Calibri"),
-        new("Georgia", "Georgia"),
-        new("Segoe UI", "Segoe UI"),
-        new("Times New Roman", "Times New Roman"),
-        new("Verdana", "Verdana"),
-        new("Consolas", "Consolas"),
-        new("Courier New", "Courier New")
-    ];
+    private readonly ObservableCollection<KastnFontFamilyItem> fontFamilyChoices = [new("", "Default font")];
+    private KastnFontFamilyItem? missingFontChoice;
     private static readonly IReadOnlyList<KastnFontSizeItem> FontSizeChoices =
     [
         new(0, "Default size"),
@@ -635,7 +625,12 @@ internal partial class MainWindow : Window
     private async void OnSlipEditorPreviewKeyDown(object? sender, KeyEventArgs e)
     {
         if (e.Handled || lifetime.IsRetired || lifetime.AllowClose) return;
-        if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key is Key.Enter or Key.S)
+        if (e.Key == Key.Escape && e.KeyModifiers == KeyModifiers.None && ReferenceEquals(sender, centerSlipEditor))
+        {
+            e.Handled = true;
+            await FinishCenterEditAsync();
+        }
+        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key is Key.Enter or Key.S)
         {
             e.Handled = true;
             await SaveEditorAsync();
@@ -648,10 +643,10 @@ internal partial class MainWindow : Window
             e.Handled = true;
             await (e.Key == Key.Z ? UndoLastAsync() : RedoLastAsync());
         }
-        else if (e.Key == Key.F12 && currentProject is not null)
+        else if (e.Key == Key.F12 && currentProject is not null && sender is TextBox editor)
         {
-            var text = slipEditor.Text ?? "";
-            var caret = slipEditor.CaretIndex;
+            var text = editor.Text ?? "";
+            var caret = editor.CaretIndex;
             var link = ZetlSlipLinks.FindAt(text, caret);
             if (link is not null && currentProject.Slips.Any(slip => slip.Id == link.TargetId))
             {
@@ -663,10 +658,10 @@ internal partial class MainWindow : Window
 
     private void OnSlipEditorPointerReleased(object? sender, PointerReleasedEventArgs e)
     {
-        if (e.KeyModifiers == KeyModifiers.Control && currentProject is not null)
+        if (e.KeyModifiers == KeyModifiers.Control && currentProject is not null && sender is TextBox editor)
         {
-            var text = slipEditor.Text ?? "";
-            var caret = slipEditor.CaretIndex;
+            var text = editor.Text ?? "";
+            var caret = editor.CaretIndex;
             var link = ZetlSlipLinks.FindAt(text, caret);
             if (link is not null && currentProject.Slips.Any(slip => slip.Id == link.TargetId))
             {
@@ -675,6 +670,7 @@ internal partial class MainWindow : Window
             }
         }
 
+        if (sender is KastnSlipTextEditor source) lastSelectionEditor = source;
         UpdateInlineFormatButtons();
     }
 

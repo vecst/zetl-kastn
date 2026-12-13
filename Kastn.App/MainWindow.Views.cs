@@ -21,6 +21,7 @@ internal partial class MainWindow
             lastRenderedViewText = "";
             viewRenderCache.Clear();
             readerPresenter.Clear();
+            RefreshCenterEditor();
             boardPresenter.Clear();
             RefreshSlipInspector();
             copyViewButton.IsEnabled = false;
@@ -42,7 +43,11 @@ internal partial class MainWindow
         var view = SelectedView;
         var settings = this.settings.Current;
         var inputs = KastnViewRenderKey.Create(currentProject, visible, view, settings);
-        var selectedId = SelectedTreeNode?.Slip?.Id ?? editorState.SlipId;
+        var selection = CurrentSelection();
+        var selectedSlips = (selection as KastnSelection.Slips)?.SlipIds;
+        var selectedId = selectedSlips?.FirstOrDefault();
+        var centerHadFocus = centerSlipEditor.IsFocused;
+        var centerSelection = (centerSlipEditor.SelectionStart, centerSlipEditor.SelectionEnd);
         if (boardModeActive)
         {
             readerPresenter.Suspend();
@@ -51,7 +56,18 @@ internal partial class MainWindow
         else
         {
             boardPresenter.Suspend();
-            readerPresenter.Render(CaptureReaderInputs(visible, inputs), selectedId, force: lastBoardModeActive);
+            readerPresenter.Render(CaptureReaderInputs(visible, inputs), selectedId,
+                force: lastBoardModeActive, selectedSlipIds: selectedSlips,
+                selectedBucketId: (selection as KastnSelection.BucketTitle)?.BucketId);
+        }
+        RefreshCenterEditor(centerHadFocus);
+        if (centerEdit is not null)
+        {
+            editorUpdating = true;
+            centerSlipEditor.SelectionStart = centerSelection.SelectionStart;
+            centerSlipEditor.SelectionEnd = centerSelection.SelectionEnd;
+            editorUpdating = false;
+            UpdateInlineFormatButtons();
         }
         lastBoardModeActive = boardModeActive;
 
@@ -164,7 +180,16 @@ internal partial class MainWindow
     private KastnReaderRenderInputs CaptureReaderInputs(IReadOnlyList<ZetlSlipSnapshot> visible, KastnViewRenderKey key) =>
         new(ProjectIndex, visible, ZetlViewDefaults.Clone(SelectedView), key, showingDeleted,
             CreateSlipContentRenderer(), new(ThemeBrush("ZetlBorderBrush"), ThemeBrush("ZetlAccentBrush"),
-                ThemeBrush("ZetlSurfaceBrush")), CaptureSlipSelectionAction());
+                ThemeBrush("ZetlSurfaceBrush")), CaptureSlipSelectionAction(), async slipId =>
+            {
+                if (currentProject?.Id == key.ProjectId) await OpenCenterEditorAsync(slipId);
+            }, async (slipId, modifiers) =>
+            {
+                if (currentProject?.Id == key.ProjectId) await SelectFromReaderAsync(slipId, modifiers);
+            }, bucket => currentProject?.Id == key.ProjectId && CanRenameReaderBucket(bucket),
+            (bucket, name) => RenameReaderBucketAsync(key.ProjectId, bucket, name),
+            bucketId => currentProject?.Id == key.ProjectId
+                ? SelectBucketFromReaderAsync(bucketId) : Task.FromResult(false));
 
     private KastnSlipContentRenderer CreateSlipContentRenderer()
     {

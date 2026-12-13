@@ -147,6 +147,7 @@ public sealed class KeyHelperServiceTests
         fixture.CurrentSeat = fixture.CurrentSeat! with { Unlocked = false };
         await Until(() => old.Disposed);
         await fixture.WaitForConnectionClose();
+        Assert.Equal(new(KeyHelperMessageKind.SessionLocked), await Read(client));
         Assert.Null(await Read(client));
         using var locked = await fixture.Connect();
         Assert.Null(await Read(locked));
@@ -156,6 +157,93 @@ public sealed class KeyHelperServiceTests
         await Arm(replacement);
         Assert.Equal(2, fixture.Created);
         Assert.NotSame(old, fixture.Latest);
+    }
+
+    [LinuxHelperFact]
+    public async Task SleepPreparationReleasesBeforeNoticeAndRequiresANewAwakeHandshake()
+    {
+        await using var fixture = new ServiceFixture();
+        for (var cycle = 0; cycle < 2; cycle++)
+        {
+            using var client = await fixture.Connect();
+            await Hello(client);
+            await Arm(client);
+            var old = fixture.Latest!;
+            fixture.CurrentSeat = fixture.Unlocked with { PreparingForSleep = true };
+            Assert.Equal(new(KeyHelperMessageKind.SessionSleeping), await Read(client));
+            Assert.True(old.Disposed);
+            Assert.Null(await Read(client));
+            await fixture.WaitForConnectionClose();
+            using var sleeping = await fixture.Connect();
+            Assert.Null(await Read(sleeping));
+            fixture.CurrentSeat = fixture.Unlocked;
+        }
+        Assert.Equal(2, fixture.Created);
+    }
+
+    [LinuxHelperFact]
+    public async Task LeaseExpiryCannotBeReclassifiedAsSleepPreparation()
+    {
+        await using var fixture = new ServiceFixture();
+        using var client = await fixture.Connect();
+        await Hello(client);
+        await Arm(client, lease: 100);
+        await Until(() => fixture.Latest!.Disposed);
+        fixture.CurrentSeat = fixture.Unlocked with { PreparingForSleep = true };
+        await fixture.WaitForConnectionClose();
+        Assert.Null(await Read(client));
+    }
+
+    [LinuxHelperFact]
+    public async Task UnknownOrDifferentSessionsDoNotReceiveAnAutomaticResumeNotice()
+    {
+        await using var fixture = new ServiceFixture();
+        foreach (var lost in new KeyHelperSeat?[] { null,
+            fixture.Unlocked with { Active = false, Unlocked = false },
+            fixture.Unlocked with { SessionId = "other", Unlocked = false },
+            fixture.Unlocked with { UserId = fixture.Unlocked.UserId + 1, Unlocked = false },
+            fixture.Unlocked with { SessionId = "other", PreparingForSleep = true },
+            fixture.Unlocked with { UserId = fixture.Unlocked.UserId + 1, PreparingForSleep = true },
+            fixture.Unlocked with { Generation = 2 } })
+        {
+            fixture.CurrentSeat = fixture.Unlocked;
+            using var client = await fixture.Connect();
+            await Hello(client);
+            await Arm(client);
+            var keyboard = fixture.Latest!;
+            fixture.CurrentSeat = lost;
+            await Until(() => keyboard.Disposed);
+            await fixture.WaitForConnectionClose();
+            Assert.Null(await Read(client));
+        }
+    }
+
+    [LinuxHelperFact]
+    public async Task PanicFollowedByLockDoesNotReclassifyTheReleaseAsResumable()
+    {
+        await using var fixture = new ServiceFixture();
+        using var client = await fixture.Connect();
+        await Hello(client);
+        await Arm(client);
+        fixture.Latest!.Stopped!();
+        fixture.CurrentSeat = fixture.CurrentSeat! with { Unlocked = false };
+        await fixture.WaitForConnectionClose();
+        Assert.True(fixture.Latest.Disposed);
+        Assert.Null(await Read(client));
+    }
+
+    [LinuxHelperFact]
+    public async Task PanicFollowedBySleepDoesNotReclassifyTheReleaseAsResumable()
+    {
+        await using var fixture = new ServiceFixture();
+        using var client = await fixture.Connect();
+        await Hello(client);
+        await Arm(client);
+        fixture.Latest!.Stopped!();
+        fixture.CurrentSeat = fixture.CurrentSeat! with { PreparingForSleep = true };
+        await fixture.WaitForConnectionClose();
+        Assert.True(fixture.Latest.Disposed);
+        Assert.Null(await Read(client));
     }
 
     [LinuxHelperFact]
@@ -319,6 +407,121 @@ public sealed class KeyHelperServiceTests
     }
 
     [LinuxHelperFact]
+    public async Task RealServiceAndAppRestoreAfterRepeatedUnlockButNeverAfterPanic()
+    {
+        await using var fixture = new ServiceFixture();
+        var restored = 0;
+        using var wrapper = new ZetlReconnectableGestureSource(() =>
+            new ZetlHelperGestureSource(new ZetlUnixKeyHelperTransport(fixture.Path,
+                socket => LinuxKeyHelperIdentity.TryReadPeer(socket, out var peer)
+                    && peer.UserId == fixture.Unlocked.UserId),
+                KeyHelperGestureEngine.CreateConfiguration(5000, 0), _ => { }),
+            () => Volatile.Read(ref fixture.CurrentSeat), TimeSpan.FromMilliseconds(10));
+        wrapper.SetContextProvider(() => new(new(42), 0));
+        Assert.True(await Task.Run(() => wrapper.Start(new((_, _) => { }, (_, _) => { }, _ => false,
+            (_, _) => { }, (_, _, _) => { }, _ => { }, Restored: () => Interlocked.Increment(ref restored)))));
+        await Until(() => fixture.Latest?.Handler is not null);
+        for (var cycle = 1; cycle <= 2; cycle++)
+        {
+            var old = fixture.Latest!;
+            fixture.CurrentSeat = fixture.CurrentSeat! with { Unlocked = false };
+            await Until(() => old.Disposed && wrapper.WaitingForUnlock);
+            Assert.False(await wrapper.SendPaste());
+            Assert.Equal(cycle, fixture.Created);
+            fixture.CurrentSeat = fixture.CurrentSeat with { Unlocked = true, Generation = cycle };
+            await Until(() => Volatile.Read(ref restored) == cycle && fixture.Created == cycle + 1);
+            Assert.NotSame(old, fixture.Latest);
+            Assert.True(await wrapper.SendPaste());
+        }
+        fixture.Latest!.Stopped!();
+        await Until(() => wrapper.SetupProblem is not null && fixture.Latest.Disposed);
+        fixture.CurrentSeat = fixture.CurrentSeat! with { Unlocked = false };
+        await Task.Delay(50);
+        fixture.CurrentSeat = fixture.CurrentSeat with { Unlocked = true, Generation = 3 };
+        await Task.Delay(100);
+        Assert.Equal(3, fixture.Created);
+        Assert.False(wrapper.WaitingForUnlock);
+        Assert.Equal(2, restored);
+        Assert.True(await wrapper.ReconnectAsync());
+        await Until(() => fixture.Created == 4);
+    }
+
+    [LinuxHelperFact]
+    public async Task RealServiceAndAppRestoreAfterRepeatedSleepButNeverAfterPanic()
+    {
+        await using var fixture = new ServiceFixture();
+        var restored = 0;
+        using var wrapper = new ZetlReconnectableGestureSource(() =>
+            new ZetlHelperGestureSource(new ZetlUnixKeyHelperTransport(fixture.Path,
+                socket => LinuxKeyHelperIdentity.TryReadPeer(socket, out var peer)
+                    && peer.UserId == fixture.Unlocked.UserId),
+                KeyHelperGestureEngine.CreateConfiguration(5000, 33), _ => { }),
+            () => fixture.CurrentSeat, TimeSpan.FromMilliseconds(10));
+        wrapper.SetContextProvider(() => new(new(1), 0));
+        Assert.True(wrapper.Start(new((_, _) => { }, (_, _) => { }, _ => false, (_, _) => { },
+            (_, _, _) => { }, _ => { }, Restored: () => Interlocked.Increment(ref restored))));
+        await Until(() => fixture.Latest?.Handler is not null);
+        for (var cycle = 1; cycle <= 2; cycle++)
+        {
+            var old = fixture.Latest!;
+            fixture.CurrentSeat = fixture.CurrentSeat! with { PreparingForSleep = true };
+            await Until(() => old.Disposed && wrapper.WaitingForUnlock);
+            Assert.False(await wrapper.SendPaste());
+            fixture.CurrentSeat = fixture.CurrentSeat with { PreparingForSleep = false, Unlocked = false };
+            await Task.Delay(60);
+            Assert.Equal(cycle, fixture.Created);
+            fixture.CurrentSeat = fixture.CurrentSeat with { Unlocked = true, Generation = cycle };
+            await Until(() => Volatile.Read(ref restored) == cycle && fixture.Created == cycle + 1);
+            Assert.True(await wrapper.SendPaste());
+        }
+        fixture.Latest!.Stopped!();
+        await Until(() => wrapper.SetupProblem is not null && fixture.Latest.Disposed);
+        fixture.CurrentSeat = fixture.CurrentSeat! with { PreparingForSleep = true };
+        await Task.Delay(50);
+        fixture.CurrentSeat = fixture.Unlocked with { Generation = 3 };
+        await Task.Delay(100);
+        Assert.Equal(3, fixture.Created);
+        Assert.False(wrapper.WaitingForUnlock);
+        Assert.Equal(2, restored);
+        Assert.True(await wrapper.ReconnectAsync());
+        await Until(() => fixture.Created == 4);
+    }
+
+    [LinuxHelperFact]
+    public async Task SlowWakeContextIsCollectedBeforeOpeningTheHandshake()
+    {
+        await using var fixture = new ServiceFixture();
+        using var blocked = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        using var source = new ZetlHelperGestureSource(new ZetlUnixKeyHelperTransport(fixture.Path,
+            socket => LinuxKeyHelperIdentity.TryReadPeer(socket, out var peer)
+                && peer.UserId == fixture.Unlocked.UserId),
+            KeyHelperGestureEngine.CreateConfiguration(5000, 33), _ => { });
+        source.SetContextProvider(() =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            { entered.SetResult(); blocked.Wait(TimeSpan.FromSeconds(4)); }
+            return new(new(42), 0);
+        });
+        var started = Task.Run(() => source.Start(new((_, _) => { }, (_, _) => { }, _ => false,
+            (_, _) => { }, (_, _, _) => { }, _ => { })));
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            await Task.Delay(1200); // Exceeds the service's first-context deadline.
+            Assert.Equal(0, fixture.Created);
+            Assert.True(fixture.ConnectionIsClosed);
+        }
+        finally { blocked.Set(); }
+        Assert.True(await started.WaitAsync(TimeSpan.FromSeconds(3)));
+        await Until(() => fixture.Created == 1);
+        Assert.True(calls >= 2); // The blocked sample was discarded, not timestamped as fresh.
+        Assert.Null(source.SetupProblem);
+        Assert.True(await source.SendPaste());
+    }
+
+    [LinuxHelperFact]
     public async Task UntrustedServiceNeverReceivesAHello()
     {
         var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "zk-" + Guid.NewGuid().ToString("N"));
@@ -428,6 +631,7 @@ public sealed class KeyHelperServiceTests
             await socket.ConnectAsync(new UnixDomainSocketEndPoint(Path)); return socket;
         }
         public Task WaitForConnectionClose() => host.ConnectionCompletion.WaitAsync(TimeSpan.FromSeconds(3));
+        public bool ConnectionIsClosed => host.ConnectionCompletion.IsCompleted;
         public async Task BreakListener()
         {
             listenerBroken = true;

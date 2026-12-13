@@ -59,17 +59,18 @@ internal sealed class KeyHelperService(Func<KeyHelperSeat?> seat,
         private string? sessionId;
         private long sessionGeneration;
         private long policyExpiry;
-        private int revoked;
-        private string revocationReason = "client connection ended";
+        private Release? release;
         private readonly double? suspendOffset = readSuspendOffset();
 
         // Never take the owner/engine lock here: this can run inside Chordl on
         // the input thread. Cleanup/join belongs to RunAsync's finally block.
-        private void Revoke() => Revoke(Volatile.Read(ref revocationReason));
+        private void Revoke() => Revoke("client connection ended");
 
-        private void Revoke(string reason)
+        private void Revoke(string reason, bool sessionLocked = false, bool sessionSleeping = false)
         {
-            if (Interlocked.Exchange(ref revoked, 1) != 0) return;
+            // Preserve the first cause. Cleanup/cancelled reads must not turn
+            // a panic or unknown failure into an automatically resumable lock.
+            if (Interlocked.CompareExchange(ref release, new(reason, sessionLocked, sessionSleeping), null) is not null) return;
             // Cancellation can run await continuations inline. Move even that
             // signal off the input callback, so owner cleanup can never reenter
             // the backend from inside Chordl/router processing.
@@ -78,7 +79,6 @@ internal sealed class KeyHelperService(Func<KeyHelperSeat?> seat,
                 try
                 {
                     stop.Cancel();
-                    socket.Dispose();
                     outgoing.Writer.TryComplete();
                 }
                 finally { shutdownSignaled.TrySetResult(); }
@@ -89,12 +89,27 @@ internal sealed class KeyHelperService(Func<KeyHelperSeat?> seat,
             });
         }
 
-        private bool Live()
+        private bool Live() => Live(seat());
+
+        private bool Live(KeyHelperSeat? current)
         {
-            if (Volatile.Read(ref revoked) != 0) return false;
-            var current = seat();
+            if (Volatile.Read(ref release) is not null) return false;
             var offset = readSuspendOffset();
-            if (!KeyHelperAuthorization.Allows(peer, current)) return Invalid("desktop authorization unavailable or denied");
+            // Only logind's explicit sleep preparation for the original local
+            // desktop permits sleep recovery. Lease/clock/generation failures
+            // by themselves remain manual, as do previously recorded panic causes.
+            if (current is { PreparingForSleep: true, Active: true, LocalDesktop: true }
+                && current.UserId == peer.UserId && current.SessionId == Volatile.Read(ref sessionId))
+                return Invalid("system preparing for sleep", sessionSleeping: true);
+            if (!KeyHelperAuthorization.Allows(peer, current))
+            {
+                // Only a positively identified lock of this same local session
+                // permits later automatic recovery. Missing metadata, switching
+                // users/sessions, and inactive seats retain manual reconnect.
+                var locked = current is { Active: true, LocalDesktop: true, Unlocked: false }
+                    && current.UserId == peer.UserId && current.SessionId == Volatile.Read(ref sessionId);
+                return Invalid(locked ? "desktop session locked" : "desktop authorization unavailable or denied", locked);
+            }
             if (!offset.HasValue || !suspendOffset.HasValue) return Invalid("suspend clock unavailable");
             if (!(Math.Abs(offset.Value - suspendOffset.Value) < 100)) return Invalid("suspend clock changed");
             if (current!.SessionId != Volatile.Read(ref sessionId)
@@ -104,7 +119,8 @@ internal sealed class KeyHelperService(Func<KeyHelperSeat?> seat,
             return true;
         }
 
-        private bool Invalid(string reason) { Volatile.Write(ref revocationReason, reason); return false; }
+        private bool Invalid(string reason, bool sessionLocked = false, bool sessionSleeping = false)
+        { Revoke(reason, sessionLocked, sessionSleeping); return false; }
 
         private bool Publish(KeyHelperMessage message)
         {
@@ -115,11 +131,11 @@ internal sealed class KeyHelperService(Func<KeyHelperSeat?> seat,
 
         public async Task RunAsync(CancellationToken cancellation)
         {
+            using var stream = new NetworkStream(socket, ownsSocket: false);
             using var shutdown = cancellation.Register(Revoke);
             Task? writer = null, watchdog = null;
             try
             {
-                using var stream = new NetworkStream(socket, ownsSocket: false);
                 using var helloDeadline = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
                 helloDeadline.CancelAfter(TimeSpan.FromSeconds(2));
                 var hello = await KeyHelperProtocol.ReadAsync(stream, helloDeadline.Token).ConfigureAwait(false);
@@ -127,7 +143,7 @@ internal sealed class KeyHelperService(Func<KeyHelperSeat?> seat,
                 if (hello is null || !connection.Accept(hello.Value, initialSeat)) return;
                 sessionId = initialSeat!.SessionId;
                 sessionGeneration = initialSeat.Generation;
-                if (!Live()) return;
+                if (!Live(initialSeat)) return;
                 engine = new(hello.Value.Value, hello.Value.Extra,
                     (key, shift) => Live() && keyboard?.SendChord(key, shift) == true, Publish,
                     () => Revoke("gesture engine requested release"));
@@ -140,7 +156,8 @@ internal sealed class KeyHelperService(Func<KeyHelperSeat?> seat,
                     using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
                     deadline.CancelAfter(TimeSpan.FromSeconds(1));
                     var packet = await KeyHelperProtocol.ReadAsync(stream, deadline.Token).ConfigureAwait(false);
-                    if (packet is null || !Live() || !connection.Accept(packet.Value, seat())) return;
+                    var currentSeat = seat();
+                    if (packet is null || !Live(currentSeat) || !connection.Accept(packet.Value, currentSeat)) return;
                     var message = packet.Value;
                     var result = true;
                     switch (message.Kind)
@@ -190,7 +207,24 @@ internal sealed class KeyHelperService(Func<KeyHelperSeat?> seat,
                 if (writer is not null) await writer.ConfigureAwait(false);
                 if (watchdog is not null) await watchdog.ConfigureAwait(false);
                 while (outgoing.Reader.TryRead(out _)) { }
-                stop.Dispose();
+                try
+                {
+                    var cause = Volatile.Read(ref release);
+                    if (cause is not null && (cause.SessionLocked || cause.SessionSleeping) && engine is not null
+                        && !cancellation.IsCancellationRequested)
+                    {
+                        // No ordinary gestures are sent after authorization is
+                        // lost. This single terminal status follows device
+                        // disposal, with no writer left to race it.
+                        using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+                        var packet = new byte[KeyHelperProtocol.PacketSize];
+                        KeyHelperProtocol.Write(packet, new(cause.SessionSleeping
+                            ? KeyHelperMessageKind.SessionSleeping : KeyHelperMessageKind.SessionLocked));
+                        await stream.WriteAsync(packet, deadline.Token).ConfigureAwait(false);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or ObjectDisposedException) { }
+                finally { socket.Dispose(); stop.Dispose(); }
             }
         }
 
@@ -222,5 +256,7 @@ internal sealed class KeyHelperService(Func<KeyHelperSeat?> seat,
             catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or ObjectDisposedException)
             { Revoke(); }
         }
+
+        private sealed record Release(string Reason, bool SessionLocked, bool SessionSleeping);
     }
 }

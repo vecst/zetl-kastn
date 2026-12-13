@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Globalization;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Media;
@@ -12,14 +13,20 @@ namespace KASTN;
 
 internal partial class MainWindow
 {
-    private void OnEditorTextChanged()
+    private void OnEditorTextChanged(KastnSlipTextEditor source)
     {
         if (lifetime.IsRetired || editorUpdating || editorState.SlipId is null)
         {
             return;
         }
 
-        editorState.ApplyTextEdit(slipEditor.Text ?? "");
+        var text = source.Text ?? "";
+        editorState.ApplyTextEdit(text);
+        editorUpdating = true;
+        var other = ReferenceEquals(source, slipEditor) ? centerSlipEditor : slipEditor;
+        other.Text = text;
+        editorUpdating = false;
+        UpdateEditorInlineStyles();
         ScheduleDraftJournal();
         UpdateInlineFormatButtons();
         statusText.Text = editorState.IsDirty
@@ -276,11 +283,34 @@ internal partial class MainWindow
             var commonFamily = CommonValue(selected.Select(slip => slip.FontFamily), StringComparer.OrdinalIgnoreCase);
             var commonSize = CommonValue(selected.Select(slip => slip.FontSize));
             var commonColor = CommonValue(selected.Select(slip => slip.TextColor), StringComparer.OrdinalIgnoreCase);
+            var source = SelectionEditor;
+            var start = Math.Min(source.SelectionStart, source.SelectionEnd);
+            var end = Math.Max(source.SelectionStart, source.SelectionEnd);
+            if (selected is [var slip] && slip.Id == editorState.SlipId && end > start
+                && loadedEditorSelectionVersion == editorState.SelectionVersion)
+            {
+                var styles = CurrentInlineStyles(slip);
+                commonFamily = SelectedTypographyValue(styles, start, end, ZetlInlineStyleKinds.FontFamily, commonFamily ?? "");
+                var size = SelectedTypographyValue(styles, start, end, ZetlInlineStyleKinds.FontSize,
+                    (commonSize ?? 0).ToString(CultureInfo.InvariantCulture));
+                commonSize = int.TryParse(size, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
+                commonColor = SelectedTypographyValue(styles, start, end, ZetlInlineStyleKinds.TextColor, commonColor ?? "");
+            }
 
-            fontFamilyBox.SelectedItem = commonFamily is null
-                ? null
-                : FontFamilyChoices.FirstOrDefault(choice =>
-                    string.Equals(choice.Value, commonFamily, StringComparison.OrdinalIgnoreCase));
+            if (missingFontChoice is { } missing
+                && !string.Equals(missing.Value, commonFamily, StringComparison.OrdinalIgnoreCase))
+            {
+                fontFamilyChoices.Remove(missing);
+                missingFontChoice = null;
+            }
+            var familyChoice = fontFamilyChoices.FirstOrDefault(choice =>
+                string.Equals(choice.Value, commonFamily, StringComparison.OrdinalIgnoreCase));
+            if (familyChoice is null && commonFamily is { Length: > 0 })
+            {
+                familyChoice = missingFontChoice = new(commonFamily, $"{commonFamily} (unavailable)");
+                fontFamilyChoices.Add(familyChoice);
+            }
+            fontFamilyBox.SelectedItem = familyChoice;
             fontSizeBox.SelectedItem = commonSize is null
                 ? null
                 : FontSizeChoices.FirstOrDefault(choice => choice.Value == commonSize.Value);
@@ -341,9 +371,18 @@ internal partial class MainWindow
 
     private void ApplyEditorTypography(ZetlSlipSnapshot? slip)
     {
-        slipEditor.ClearValue(TextBox.FontFamilyProperty);
-        slipEditor.ClearValue(TextBox.FontSizeProperty);
-        slipEditor.ClearValue(TextBox.ForegroundProperty);
+        ApplyEditorTypography(slipEditor, slip);
+        ApplyEditorTypography(centerSlipEditor, slip);
+    }
+
+    private static void ApplyEditorTypography(KastnSlipTextEditor editor, ZetlSlipSnapshot? slip)
+    {
+        editor.ClearValue(TextBox.FontFamilyProperty);
+        editor.ClearValue(TextBox.FontSizeProperty);
+        editor.ClearValue(TextBox.ForegroundProperty);
+        editor.FontWeight = slip?.Bold == true ? FontWeight.Bold : FontWeight.Normal;
+        editor.FontStyle = slip?.Italic == true ? FontStyle.Italic : FontStyle.Normal;
+        editor.WholeSlipStrike = slip?.Strike == true;
         if (slip is null)
         {
             return;
@@ -351,17 +390,17 @@ internal partial class MainWindow
 
         if (KastnSlipTypography.FamilyOf(slip) is { } fontFamily)
         {
-            slipEditor.FontFamily = fontFamily;
+            editor.FontFamily = fontFamily;
         }
 
         if (KastnSlipTypography.SizeOf(slip) is { } fontSize)
         {
-            slipEditor.FontSize = fontSize;
+            editor.FontSize = fontSize;
         }
 
         if (KastnSlipTypography.ForegroundOf(slip) is { } foreground)
         {
-            slipEditor.Foreground = foreground;
+            editor.Foreground = foreground;
         }
     }
 
@@ -371,6 +410,8 @@ internal partial class MainWindow
         if (!CanReadInlineStyleState(context, out var slip))
         {
             SetInlineFormatButtonActive(ZetlInlineStyleKinds.Bold, false);
+            SetInlineFormatButtonActive(ZetlInlineStyleKinds.Underline, false);
+            underlineButton.IsEnabled = false;
             SetInlineFormatButtonActive(ZetlInlineStyleKinds.Italic, false);
             SetInlineFormatButtonActive(ZetlInlineStyleKinds.Strike, false);
             SetInlineFormatButtonActive(ZetlInlineStyleKinds.Code, false);
@@ -379,16 +420,25 @@ internal partial class MainWindow
             return;
         }
 
-        var text = slipEditor.Text ?? "";
-        var start = Math.Clamp(Math.Min(slipEditor.SelectionStart, slipEditor.SelectionEnd), 0, text.Length);
-        var end = Math.Clamp(Math.Max(slipEditor.SelectionStart, slipEditor.SelectionEnd), start, text.Length);
+        var selectionEditor = SelectionEditor;
+        var text = selectionEditor.Text ?? "";
+        var start = Math.Clamp(Math.Min(selectionEditor.SelectionStart, selectionEditor.SelectionEnd), 0, text.Length);
+        var end = Math.Clamp(Math.Max(selectionEditor.SelectionStart, selectionEditor.SelectionEnd), start, text.Length);
         var styles = CurrentInlineStyles(slip);
         var emptyTarget = KastnInlineStyleEditing.StyleTargetForSelection(text, start, end).Length <= 0;
-        // Bold/italic/strike read the slip's own whole-slip flags; code and the links
-        // remain selection-scoped ranges.
-        SetInlineFormatButtonActive(ZetlInlineStyleKinds.Bold, slip.Bold);
-        SetInlineFormatButtonActive(ZetlInlineStyleKinds.Italic, slip.Italic);
-        SetInlineFormatButtonActive(ZetlInlineStyleKinds.Strike, slip.Strike);
+        var selectedStart = Math.Min(selectionEditor.SelectionStart, selectionEditor.SelectionEnd);
+        var selectedLength = Math.Abs(selectionEditor.SelectionEnd - selectionEditor.SelectionStart);
+        underlineButton.IsEnabled = selectedLength > 0 && selectionEditor.IsEnabled;
+        SetInlineFormatButtonActive(ZetlInlineStyleKinds.Bold, slip.Bold
+            || selectedLength > 0 && KastnInlineStyleEditing.IsStyleActiveAtSelection(
+                text, styles, selectedStart, selectedLength, ZetlInlineStyleKinds.Bold));
+        SetInlineFormatButtonActive(ZetlInlineStyleKinds.Underline, selectedLength > 0
+            && KastnInlineStyleEditing.IsStyleActiveAtSelection(
+                text, styles, selectedStart, selectedLength, ZetlInlineStyleKinds.Underline));
+        SetInlineFormatButtonActive(ZetlInlineStyleKinds.Italic, slip.Italic || selectedLength > 0
+            && KastnInlineStyleEditing.IsStyleActiveAtSelection(text, styles, start, selectedLength, ZetlInlineStyleKinds.Italic));
+        SetInlineFormatButtonActive(ZetlInlineStyleKinds.Strike, slip.Strike || selectedLength > 0
+            && KastnInlineStyleEditing.IsStyleActiveAtSelection(text, styles, start, selectedLength, ZetlInlineStyleKinds.Strike));
         SetInlineFormatButtonActive(
             ZetlInlineStyleKinds.Code,
             emptyTarget
@@ -404,8 +454,9 @@ internal partial class MainWindow
 
     private void SetInlineFormatButtonActive(string kind, bool active)
     {
-        var button = ZetlInlineStyleKinds.Normalize(kind) switch
+        Control button = ZetlInlineStyleKinds.Normalize(kind) switch
         {
+            ZetlInlineStyleKinds.Underline => underlineButton,
             ZetlInlineStyleKinds.Italic => italicButton,
             ZetlInlineStyleKinds.Strike => strikeButton,
             ZetlInlineStyleKinds.Code => codeButton,
@@ -687,6 +738,7 @@ internal partial class MainWindow
 
     private async Task ToggleInlineStyleAsync(string kind)
     {
+        var sourceEditor = SelectionEditor;
         if (!CanEditInlineStyle(out var slip))
         {
             return;
@@ -700,7 +752,7 @@ internal partial class MainWindow
                 ? $"{InlineStyleLabel(kind)} set for new text."
                 : $"{InlineStyleLabel(kind)} cleared for new text.";
             UpdateInlineFormatButtons();
-            slipEditor.Focus();
+            sourceEditor.Focus();
             return;
         }
 
@@ -711,7 +763,7 @@ internal partial class MainWindow
             length,
             kind);
         await SaveInlineStylesAsync(slip, text, updated, $"{InlineStyleLabel(kind)} toggled.");
-        slipEditor.Focus();
+        sourceEditor.Focus();
     }
 
     private Task SetEditorWebLinkAsync() => SetEditorWebLinkAsync(
@@ -719,15 +771,16 @@ internal partial class MainWindow
 
     private async Task SetEditorWebLinkAsync(Func<string, bool, Task<KastnDialogs.LinkEditResult?>> editLink)
     {
+        var sourceEditor = SelectionEditor;
         if (currentProject is null || !CanEditInlineStyle(out var slip))
         {
             return;
         }
 
         var context = new KastnEditorWorkflowContext(currentProject.Id, editorState);
-        var text = slipEditor.Text ?? "";
-        var start = Math.Clamp(Math.Min(slipEditor.SelectionStart, slipEditor.SelectionEnd), 0, text.Length);
-        var end = Math.Clamp(Math.Max(slipEditor.SelectionStart, slipEditor.SelectionEnd), 0, text.Length);
+        var text = sourceEditor.Text ?? "";
+        var start = Math.Clamp(Math.Min(sourceEditor.SelectionStart, sourceEditor.SelectionEnd), 0, text.Length);
+        var end = Math.Clamp(Math.Max(sourceEditor.SelectionStart, sourceEditor.SelectionEnd), 0, text.Length);
         var styles = CurrentInlineStyles(slip);
         var existing = KastnInlineStyleEditing.CoveringRangeAtSelection(
             text,
@@ -744,7 +797,7 @@ internal partial class MainWindow
         }
         if (linkEdit is null)
         {
-            slipEditor.Focus();
+            sourceEditor.Focus();
             return;
         }
 
@@ -763,11 +816,11 @@ internal partial class MainWindow
                 text,
                 changed,
                 linkEdit.Remove ? "Link removed." : "Link updated.");
-            slipEditor.Focus();
+            sourceEditor.Focus();
             return;
         }
 
-        var (preparedText, preparedStart, preparedLength, preparedStyles) = PrepareInlineSelection(
+        var (preparedText, preparedStart, preparedLength, preparedStyles) = PrepareInlineSelection(sourceEditor,
             "link",
             text,
             start,
@@ -780,7 +833,7 @@ internal partial class MainWindow
             linkEdit.Href ?? "");
         await SaveInlineStylesAsync(slip, preparedText, updated, "Link set.");
 
-        slipEditor.Focus();
+        sourceEditor.Focus();
     }
 
     private Task InsertSlipLinkAsync() => InsertSlipLinkAsync(
@@ -791,17 +844,18 @@ internal partial class MainWindow
         Func<string, Task<KastnDialogs.LinkRangeAction?>> pickAction,
         Func<IReadOnlyList<ZetlSlipSnapshot>, string, Task<ZetlSlipSnapshot?>> pickSlip)
     {
+        var sourceEditor = SelectionEditor;
         if (currentProject is null || !CanEditInlineStyle(out var slip))
         {
             return;
         }
 
         var context = new KastnEditorWorkflowContext(currentProject.Id, editorState);
-        var text = slipEditor.Text ?? "";
+        var text = sourceEditor.Text ?? "";
         var selectionStart = Math.Clamp(
-            Math.Min(slipEditor.SelectionStart, slipEditor.SelectionEnd), 0, text.Length);
+            Math.Min(sourceEditor.SelectionStart, sourceEditor.SelectionEnd), 0, text.Length);
         var selectionEnd = Math.Clamp(
-            Math.Max(slipEditor.SelectionStart, slipEditor.SelectionEnd), 0, text.Length);
+            Math.Max(sourceEditor.SelectionStart, sourceEditor.SelectionEnd), 0, text.Length);
         var styles = CurrentInlineStyles(slip);
         var existing = KastnInlineStyleEditing.CoveringRangeAtSelection(
             text,
@@ -819,7 +873,7 @@ internal partial class MainWindow
             }
             if (action is null)
             {
-                slipEditor.Focus();
+                sourceEditor.Focus();
                 return;
             }
 
@@ -827,7 +881,7 @@ internal partial class MainWindow
             {
                 var withoutLink = KastnInlineStyleEditing.RemoveRange(text, styles, existing);
                 await SaveInlineStylesAsync(slip, text, withoutLink, "Slip link removed.");
-                slipEditor.Focus();
+                sourceEditor.Focus();
                 return;
             }
         }
@@ -843,7 +897,7 @@ internal partial class MainWindow
         }
         if (target is null)
         {
-            slipEditor.Focus();
+            sourceEditor.Focus();
             return;
         }
 
@@ -866,7 +920,7 @@ internal partial class MainWindow
         }
         else
         {
-            var (preparedText, preparedStart, preparedLength, preparedStyles) = PrepareInlineSelection(
+            var (preparedText, preparedStart, preparedLength, preparedStyles) = PrepareInlineSelection(sourceEditor,
                 label,
                 text,
                 selectionStart,
@@ -881,7 +935,7 @@ internal partial class MainWindow
             await SaveInlineStylesAsync(slip, preparedText, updated, "Slip link set.");
         }
 
-        slipEditor.Focus();
+        sourceEditor.Focus();
     }
 
     private bool CanApplyLinkEdit(KastnEditorWorkflowContext context, out ZetlSlipSnapshot slip)
@@ -933,29 +987,31 @@ internal partial class MainWindow
     private (string Text, int Start, int Length, IReadOnlyList<ZetlInlineStyleRange> Styles)
         PrepareInlineStyleTarget(ZetlSlipSnapshot slip)
     {
-        var text = slipEditor.Text ?? "";
+        var sourceEditor = SelectionEditor;
+        var text = sourceEditor.Text ?? "";
         var (start, length) = KastnInlineStyleEditing.StyleTargetForSelection(
             text,
-            slipEditor.SelectionStart,
-            slipEditor.SelectionEnd);
+            sourceEditor.SelectionStart,
+            sourceEditor.SelectionEnd);
         var styles = CurrentInlineStyles(slip);
         return (text, start, length, styles);
     }
 
     private (string Text, int Start, int Length, IReadOnlyList<ZetlInlineStyleRange> Styles)
         PrepareInlineSelection(
+            KastnSlipTextEditor sourceEditor,
             string placeholder,
             string? capturedText = null,
             int? capturedStart = null,
             int? capturedEnd = null)
     {
-        var text = capturedText ?? slipEditor.Text ?? "";
+        var text = capturedText ?? sourceEditor.Text ?? "";
         var start = capturedStart is { } savedStart
             ? Math.Clamp(savedStart, 0, text.Length)
-            : Math.Clamp(Math.Min(slipEditor.SelectionStart, slipEditor.SelectionEnd), 0, text.Length);
+            : Math.Clamp(Math.Min(sourceEditor.SelectionStart, sourceEditor.SelectionEnd), 0, text.Length);
         var end = capturedEnd is { } savedEnd
             ? Math.Clamp(savedEnd, start, text.Length)
-            : Math.Clamp(Math.Max(slipEditor.SelectionStart, slipEditor.SelectionEnd), start, text.Length);
+            : Math.Clamp(Math.Max(sourceEditor.SelectionStart, sourceEditor.SelectionEnd), start, text.Length);
         var styles = CurrentInlineStyles(SelectedSlip!);
         if (end > start)
         {
@@ -970,8 +1026,8 @@ internal partial class MainWindow
             replacementLength: placeholder.Length);
         text = text[..start] + placeholder + text[start..];
         LoadEditorText(text);
-        slipEditor.SelectionStart = start;
-        slipEditor.SelectionEnd = start + placeholder.Length;
+        sourceEditor.SelectionStart = start;
+        sourceEditor.SelectionEnd = start + placeholder.Length;
         editorState.SetDraft(text);
         return (text, start, placeholder.Length, styles);
     }
@@ -980,7 +1036,8 @@ internal partial class MainWindow
         ZetlSlipSnapshot slip,
         string text,
         IReadOnlyList<ZetlInlineStyleRange> styles,
-        string successText)
+        string successText,
+        string? clearWholeSlipStyle = null)
     {
         if (saving || slip.Id != editorState.SlipId || !CanEditInlineStyle(out var current) || current.Id != slip.Id)
         {
@@ -989,14 +1046,20 @@ internal partial class MainWindow
         var commandText = text.Trim();
         var commandStyles = KastnInlineStyleEditing.ForTrimmedCommand(text, styles);
         editorState.SetDraft(text);
-        editorState.SetInlineStyles(commandStyles);
+        editorState.SetInlineStyles(styles);
+        UpdateEditorInlineStyles();
+        UpdateInlineFormatButtons();
+        UpdateSlipTypographyControls(SelectedSlips());
         FlushDraftJournal();
         await UpdateSlipPropertyAsync(
             slip,
             _ => new UpdateSlipCommand
             {
                 Text = commandText,
-                InlineStyles = commandStyles
+                InlineStyles = commandStyles,
+                Bold = clearWholeSlipStyle == ZetlInlineStyleKinds.Bold ? false : null,
+                Italic = clearWholeSlipStyle == ZetlInlineStyleKinds.Italic ? false : null,
+                Strike = clearWholeSlipStyle == ZetlInlineStyleKinds.Strike ? false : null
             },
             successText);
     }
@@ -1004,6 +1067,7 @@ internal partial class MainWindow
     private static string InlineStyleLabel(string kind) => ZetlInlineStyleKinds.Normalize(kind) switch
     {
         ZetlInlineStyleKinds.Italic => "Italic",
+        ZetlInlineStyleKinds.Underline => "Underline",
         ZetlInlineStyleKinds.Strike => "Strikethrough",
         ZetlInlineStyleKinds.Code => "Inline code",
         _ => "Bold"
@@ -1256,7 +1320,7 @@ internal partial class MainWindow
     private void SetConflictVisible(bool visible)
     {
         conflictPanel.IsVisible = visible;
-        editorPanel.RowDefinitions[3].Height = visible ? new GridLength(2, GridUnitType.Star) : GridLength.Auto;
+        editorPanel.RowDefinitions[2].Height = visible ? new GridLength(2, GridUnitType.Star) : GridLength.Auto;
         slipEditor.MinHeight = visible ? 60 : 140;
     }
 
@@ -1278,11 +1342,37 @@ internal partial class MainWindow
     // keeps the load out of dirty-tracking, and the box's own undo is permanently
     // disabled, so a load can never be "undone" into resurrecting another slip's
     // text under the current selection.
+    private long loadedEditorSelectionVersion;
+
     private void LoadEditorText(string text)
     {
         editorUpdating = true;
-        slipEditor.Text = text;
+        LoadEditorControlText(slipEditor, text);
+        LoadEditorControlText(centerSlipEditor, text);
+        if (loadedEditorSelectionVersion != editorState.SelectionVersion)
+        {
+            loadedEditorSelectionVersion = editorState.SelectionVersion;
+            slipEditor.SelectionStart = slipEditor.SelectionEnd = slipEditor.CaretIndex = 0;
+            centerSlipEditor.SelectionStart = centerSlipEditor.SelectionEnd = centerSlipEditor.CaretIndex = 0;
+            lastSelectionEditor = null;
+        }
         editorUpdating = false;
+        UpdateEditorInlineStyles();
+    }
+
+    private static void LoadEditorControlText(KastnSlipTextEditor editor, string text)
+    {
+        var previous = editor.Text ?? "";
+        if (previous == text) return;
+        var start = editor.SelectionStart;
+        var end = editor.SelectionEnd;
+        editor.Text = text;
+        // A save trims the body. Keep the same words selected when the
+        // authoritative text comes back without its outer whitespace.
+        if (previous.Trim() != text) return;
+        var leading = previous.Length - previous.TrimStart().Length;
+        editor.SelectionStart = Math.Clamp(start - leading, 0, text.Length);
+        editor.SelectionEnd = Math.Clamp(end - leading, 0, text.Length);
     }
 
     private void UpdateEditorFromState()
@@ -1331,14 +1421,14 @@ internal partial class MainWindow
         representationToggleButton.IsVisible = slip is not null
             && IsDualRepresentationSlip(slip)
             && !IsSlipInDeleted(slip);
-        representationToggleButton.Content = slip?.Type == ZetlSlipType.Picture
+        representationToggleButton.Header = slip?.Type == ZetlSlipType.Picture
             ? "Show as text"
             : "Show as picture";
         var canHavePicture = slip is not null
             && !IsSlipInDeleted(slip)
             && !ZetlBlockKinds.IsStructural(slip.BlockKind);
         attachPictureButton.IsVisible = canHavePicture;
-        attachPictureButton.Content = slip?.Picture is null ? "Add picture…" : "Replace picture…";
+        attachPictureButton.Header = slip?.Picture is null ? "Add picture…" : "Replace picture…";
         // Removing must leave the slip standing on text or a title.
         removePictureButton.IsVisible = canHavePicture
             && slip?.Picture is not null
@@ -1353,6 +1443,8 @@ internal partial class MainWindow
             context, online: IsOnline, busy: savingVisual,
             hasConflict: editorState.ConflictCurrent is not null, addingSlip: addingSlip);
         slipEditor.IsEnabled = enabled.EditorEnabled;
+        centerSlipEditor.IsEnabled = enabled.EditorEnabled;
+        editInMainViewMenuItem.IsEnabled = enabled.EditorEnabled && !boardModeActive;
         // Bold/italic/strike are whole-slip properties, so they batch like the
         // list buttons; bold on a bucket title toggles the heading's bold.
         boldButton.IsEnabled = enabled.FormatSelectionEnabled || enabled.FormatBucketEnabled;
@@ -1403,12 +1495,6 @@ internal partial class MainWindow
     // Branches on the one explicit selection value.
     private void UpdateTreeSelectionUi()
     {
-        var node = SelectedTreeNode;
-        if (node is null)
-        {
-            return;
-        }
-
         // Accepted tree navigation opens the editor. Hide metadata before the
         // viewer refresh so it does not construct fields for the destination.
         SetDetailPaneMode(showDetails: false);
@@ -1429,6 +1515,7 @@ internal partial class MainWindow
             RenderSlipInspector(null);
             editorState.Select(null);
             UpdateEditorFromState();
+            RefreshCenterEditor();
         }
     }
 

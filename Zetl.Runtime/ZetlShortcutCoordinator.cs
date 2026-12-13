@@ -24,6 +24,11 @@ internal sealed class ZetlShortcutCoordinator
 
     // Pass-through was flipped or went back to the setting on some lane.
     public event Action? PassThroughChanged;
+    public event EventHandler<ZetlCapturedSlip>? CaptureCompleted;
+
+    private void NotifyCapture(bool shifted, ZetlProject project, ZetlBucket bucket, ZetlSlip slip) =>
+        ZetlEventPublisher.Publish(CaptureCompleted, this, new(shifted, project.Id, bucket.Id, slip.Id),
+            ex => log($"Capture observer failed: {ex.GetType().Name}."));
 
     private bool autoCaptureOnCopy() => getSettings().AutoCaptureOnCopy;
     private bool quickNoteToClipboard() => getSettings().QuickNoteToClipboard;
@@ -347,6 +352,7 @@ internal sealed class ZetlShortcutCoordinator
             store.ClearActiveProject(request.Shifted);
         }
 
+        NotifyCapture(request.Shifted, noteProject, bucket, note);
         notifications.Show(note.IsImage
             ? $"Saved image to {ZetlRuntimeLabels.Destination(noteProject, bucket)}."
             : $"Saved to {ZetlRuntimeLabels.Destination(noteProject, bucket)}.");
@@ -922,6 +928,7 @@ internal sealed class ZetlShortcutCoordinator
                     richHtml: richHtml,
                     replayFormats: replayFormats);
             var capturedAsImage = image is not null && text is null;
+            NotifyCapture(pending.ShiftLane, project, bucket, note);
             undoStack.Push(
                 pending.ShiftLane,
                 capturedAsImage

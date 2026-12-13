@@ -35,10 +35,10 @@ with tempfile.TemporaryDirectory(prefix="zetl-kh04-appimage-") as temporary:
     print("PASS bundle/AppImage Zetl and Kastn versions match", flush=True)
     for _ in range(2):
         run([image, "--install-key-helper", f"--root={root}"])
-    installed = root / "usr/libexec/zetl-key-helper"
+    installed = root / "var/lib/zetl-key-helper"
     for asset in ("zetl-key-helper.service", "zetl-key-helper.socket", "install-key-helper.sh"):
         assert (installed / asset).read_bytes() == (bundle / "key-helper" / asset).read_bytes()
-    assert "protocol 2" in run([image, "--key-helper-status", f"--root={root}"])
+    assert "protocol 4" in run([image, "--key-helper-status", f"--root={root}"])
     print("PASS AppImage installs/updates only the offline image with matching helper assets", flush=True)
     run([image, "--rollback-key-helper", f"--root={root}"])
     assert (installed / "zetl-key-helper").is_file()

@@ -15,8 +15,9 @@ internal sealed record ZetlTextRun(string Text) : ZetlInline;
 
 internal sealed record ZetlCodeRun(string Text) : ZetlInline;
 
-// Kind is "bold", "italic", or "strike".
+// Kind is "bold", "italic", "strike", or "underline".
 internal sealed record ZetlEmphasis(string Kind, IReadOnlyList<ZetlInline> Children) : ZetlInline;
+internal sealed record ZetlTypographySpan(string Kind, string Value, IReadOnlyList<ZetlInline> Children) : ZetlInline;
 
 internal sealed record ZetlLink(string Url, IReadOnlyList<ZetlInline> Children) : ZetlInline;
 
@@ -69,6 +70,10 @@ internal static class ZetlMarkdown
 
         var opens = new Dictionary<int, List<InlineMarker>>();
         var closes = new Dictionary<int, List<InlineMarker>>();
+        var splitBoundaries = ranges.Any(range => IsSplitStyle(range.Kind) || range.Kind == ZetlInlineStyleKinds.Code)
+            ? ranges.SelectMany(range => new[] { range.Start, range.Start + range.Length })
+                .Distinct().Order().ToArray()
+            : [];
         foreach (var range in ranges)
         {
             if (!TryGetMarkers(range, out var open, out var close, out var priority))
@@ -77,8 +82,36 @@ internal static class ZetlMarkdown
             }
 
             var marker = new InlineMarker(open, close, priority);
-            AddMarker(opens, range.Start, marker);
-            AddMarker(closes, range.Start + range.Length, marker);
+            var end = range.Start + range.Length;
+            var splitAtStyleBoundaries = IsSplitStyle(range.Kind) || range.Kind == ZetlInlineStyleKinds.Code;
+            if (splitAtStyleBoundaries || range.Kind is ZetlInlineStyleKinds.Bold or ZetlInlineStyleKinds.Italic or ZetlInlineStyleKinds.Strike)
+            {
+                // The block parser works one line at a time. Close and reopen
+                // typography, underline and inline code at other boundaries to keep spans nested.
+                var start = range.Start;
+                var boundaries = splitAtStyleBoundaries
+                    ? splitBoundaries.Where(index => index > start && index < end).Append(end).ToArray()
+                    : [end];
+                foreach (var boundary in boundaries)
+                {
+                    while (start < boundary)
+                    {
+                        var lineEnd = text.AsSpan(start, boundary - start).IndexOfAny('\r', '\n');
+                        var stop = lineEnd >= 0 ? start + lineEnd : boundary;
+                        if (stop > start)
+                        {
+                            AddMarker(opens, start, marker);
+                            AddMarker(closes, stop, marker);
+                        }
+                        start = stop == boundary ? stop : stop + 1;
+                    }
+                }
+            }
+            else
+            {
+                AddMarker(opens, range.Start, marker);
+                AddMarker(closes, end, marker);
+            }
         }
 
         if (opens.Count == 0 && closes.Count == 0)
@@ -111,10 +144,15 @@ internal static class ZetlMarkdown
         return builder.ToString();
     }
 
+    private static bool IsSplitStyle(string kind) =>
+        kind == ZetlInlineStyleKinds.Underline || ZetlInlineStyleKinds.IsTypography(kind);
+
     private static IReadOnlyList<ZetlInline> ParseInlines(string s, int start, int end)
     {
         if (start == end) return [];
-        if (s.AsSpan(start, end - start).IndexOfAny("`[*~") < 0)
+        var content = s.AsSpan(start, end - start);
+        if (content.IndexOfAny("`[*~") < 0 && !content.Contains("<u>", StringComparison.Ordinal)
+            && !content.Contains("<z", StringComparison.Ordinal))
             return [new ZetlTextRun(s[start..end])];
         var result = new List<ZetlInline>();
         var textStart = start;
@@ -187,6 +225,29 @@ internal static class ZetlMarkdown
                         continue;
                     }
                 }
+            }
+            else if (c == '<' && s.AsSpan(i, end - i).StartsWith("<u>", StringComparison.Ordinal))
+            {
+                const int openingLength = 3;
+                const int closingLength = 4;
+                var close = s.IndexOf("</u>", i + openingLength, end - i - openingLength, StringComparison.Ordinal);
+                if (close > i + openingLength)
+                {
+                    FlushText(i);
+                    result.Add(new ZetlEmphasis(ZetlInlineStyleKinds.Underline,
+                        ParseInlines(s, i + openingLength, close)));
+                    i = close + closingLength;
+                    textStart = i;
+                    continue;
+                }
+            }
+            else if (c == '<' && TryReadTypography(s, i, end) is { } typography)
+            {
+                FlushText(i);
+                result.Add(typography.Span);
+                i = typography.Next;
+                textStart = i;
+                continue;
             }
             // Emphasis: ** bold **, * italic *, ~~ strike ~~.
             else if (c == '*' || c == '~')
@@ -528,6 +589,26 @@ internal static class ZetlMarkdown
 
     private sealed record InlineMarker(string Open, string Close, int Priority);
 
+    private static (ZetlTypographySpan Span, int Next)? TryReadTypography(string source, int start, int end)
+    {
+        if (end - start < 5 || source[start + 1] != 'z' || source[start + 3] != '=') return null;
+        var kind = source[start + 2] switch
+        {
+            'f' => ZetlInlineStyleKinds.FontFamily,
+            's' => ZetlInlineStyleKinds.FontSize,
+            'c' => ZetlInlineStyleKinds.TextColor,
+            _ => null
+        };
+        if (kind is null) return null;
+        var valueEnd = source.IndexOf('>', start + 4, Math.Min(end - start - 4, ZetlSlipTypography.MaximumFontFamilyLength + 1));
+        if (valueEnd < 0 || ZetlSlipTypography.NormalizeInlineValue(kind, source[(start + 4)..valueEnd]) is not { } value)
+            return null;
+        var closing = $"</z{source[start + 2]}>";
+        var close = source.IndexOf(closing, valueEnd + 1, end - valueEnd - 1, StringComparison.Ordinal);
+        if (close <= valueEnd + 1) return null;
+        return (new ZetlTypographySpan(kind, value, ParseInlines(source, valueEnd + 1, close)), close + closing.Length);
+    }
+
     private static void AddMarker(
         Dictionary<int, List<InlineMarker>> markers,
         int position,
@@ -576,9 +657,27 @@ internal static class ZetlMarkdown
                 open = close = "~~";
                 priority = 3;
                 return true;
+            case ZetlInlineStyleKinds.Underline:
+                open = "<u>";
+                close = "</u>";
+                priority = 5;
+                return true;
             case ZetlInlineStyleKinds.Code:
                 open = close = "`";
-                priority = 4;
+                priority = 9;
+                return true;
+            case ZetlInlineStyleKinds.FontFamily:
+            case ZetlInlineStyleKinds.FontSize:
+            case ZetlInlineStyleKinds.TextColor:
+                var (tag, order) = range.Kind switch
+                {
+                    ZetlInlineStyleKinds.FontFamily => ("zf", 6),
+                    ZetlInlineStyleKinds.FontSize => ("zs", 7),
+                    _ => ("zc", 8)
+                };
+                open = $"<{tag}={range.Value}>";
+                close = $"</{tag}>";
+                priority = order;
                 return true;
             default:
                 return false;
@@ -873,12 +972,27 @@ internal static class ZetlMarkdown
                 ZetlHtml.AppendEscaped(builder, code.Text);
                 builder.Append("</code>");
                 break;
+            case ZetlTypographySpan typography:
+                var property = typography.Kind switch
+                {
+                    ZetlInlineStyleKinds.FontFamily => "font-family:",
+                    ZetlInlineStyleKinds.FontSize => "font-size:",
+                    _ => "color:"
+                };
+                builder.Append("<span style=\"").Append(property);
+                ZetlHtml.AppendEscaped(builder, typography.Value, attribute: true);
+                if (typography.Kind == ZetlInlineStyleKinds.FontSize) builder.Append("pt");
+                builder.Append("\">");
+                AppendInlinesHtml(builder, typography.Children, isResolved);
+                builder.Append("</span>");
+                break;
             case ZetlEmphasis emphasis:
                 var tag = emphasis.Kind switch
                 {
                     "bold" => "strong",
                     "italic" => "em",
                     "strike" => "del",
+                    "underline" => "u",
                     _ => "span"
                 };
                 builder.Append('<').Append(tag).Append('>');
@@ -1013,17 +1127,21 @@ internal static class ZetlMarkdown
                 case ZetlCodeRun code:
                     builder.Append('`').Append(code.Text).Append('`');
                     break;
+                case ZetlTypographySpan typography:
+                    AppendMarkdown(builder, typography.Children, isResolved);
+                    break;
                 case ZetlEmphasis emphasis:
                     var marker = emphasis.Kind switch
                     {
                         "bold" => "**",
                         "italic" => "*",
                         "strike" => "~~",
+                        "underline" => "<u>",
                         _ => ""
                     };
                     builder.Append(marker);
                     AppendMarkdown(builder, emphasis.Children, isResolved);
-                    builder.Append(marker);
+                    builder.Append(emphasis.Kind == ZetlInlineStyleKinds.Underline ? "</u>" : marker);
                     break;
                 case ZetlLink link:
                     if (ZetlLinkSafety.TryNormalizeTarget(link.Url, out var safeTarget))

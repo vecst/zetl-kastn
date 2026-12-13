@@ -1,3 +1,6 @@
 # Run after 70-uaccess and before 73-seat-late. Only the service account may
 # create virtual keyboards; final assignments prevent later group/mode changes.
-KERNEL=="uinput", SUBSYSTEM=="misc", GROUP:="zetl-key-helper", MODE:="0660", TAG-="uaccess", OPTIONS+="static_node=uinput"
+# Keep TAG removal off the static_node line: systemd 255's static-node pass
+# collects tag values without checking their operator, so TAG-= adds uaccess.
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG-="uaccess"
+KERNEL=="uinput", SUBSYSTEM=="misc", GROUP:="zetl-key-helper", MODE:="0660", OPTIONS+="static_node=uinput"

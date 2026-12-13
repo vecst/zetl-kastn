@@ -15,7 +15,7 @@ internal static class ZetlInlineStyles
         }
 
         var normalized = new List<ZetlInlineStyleRange>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new HashSet<ZetlInlineStyleRange>();
         foreach (var range in ranges)
         {
             var kind = ZetlInlineStyleKinds.Normalize(range.Kind);
@@ -62,21 +62,19 @@ internal static class ZetlInlineStyles
                 cachedTitle = null;
             }
 
-            var key = $"{start}\u001f{length}\u001f{kind}\u001f{href}\u001f{targetSlipId}\u001f{cachedTitle}";
-            if (!seen.Add(key))
-            {
-                continue;
-            }
-
-            normalized.Add(new ZetlInlineStyleRange
+            var value = ZetlSlipTypography.NormalizeInlineValue(kind, range.Value);
+            if (ZetlInlineStyleKinds.IsTypography(kind) && value is null) continue;
+            var item = new ZetlInlineStyleRange
             {
                 Start = start,
                 Length = length,
                 Kind = kind,
                 Href = href,
                 TargetSlipId = targetSlipId,
-                CachedTitle = cachedTitle
-            });
+                CachedTitle = cachedTitle,
+                Value = value
+            };
+            if (seen.Add(item)) normalized.Add(item);
         }
 
         return normalized
@@ -86,6 +84,7 @@ internal static class ZetlInlineStyles
             .ThenBy(range => range.Href, StringComparer.Ordinal)
             .ThenBy(range => range.TargetSlipId, StringComparer.Ordinal)
             .ThenBy(range => range.CachedTitle, StringComparer.Ordinal)
+            .ThenBy(range => range.Value, StringComparer.Ordinal)
             .ToList();
     }
 

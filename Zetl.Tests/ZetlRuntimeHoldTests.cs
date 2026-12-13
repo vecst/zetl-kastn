@@ -9,6 +9,32 @@ namespace ZETL.Tests;
 
 public class ZetlRuntimeHoldTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CaptureNavigationNotifiesOnlyAfterCommitAndUsesTheActualDestination(bool shifted)
+    {
+        using var temp = new TempStateFile();
+        var store = new ZetlStateStore(temp.Path);
+        var original = store.CreateProject("Original", ["Inbox"], "Inbox");
+        var destination = store.CreateProject("Destination", ["Inbox"], "Inbox");
+        var bucket = destination.Buckets.First();
+        var coordinator = CreateShortcutCoordinator(store, new FakeClipboard("clipboard", 1),
+            new FakeNotificationSink(), out _, out _);
+        var captures = new List<ZetlCapturedSlip>();
+        coordinator.Inner.CaptureCompleted += (_, capture) => captures.Add(capture);
+        var request = new ZetlNoteCaptureRequest(shifted, original, original.Buckets.First(),
+            "captured", "copy", false, false);
+        var result = new ZetlNoteCaptureResult(false, "captured", false, false,
+            destination.Name, bucket.Name, bucket, SelectedProject: destination);
+        coordinator.CompleteNoteCapture(request, result);
+        Assert.Empty(captures);
+        Assert.Empty(bucket.Slips);
+        coordinator.CompleteNoteCapture(request, result with { Committed = true });
+        var saved = Assert.Single(bucket.Slips);
+        Assert.Equal(new(shifted, destination.Id, bucket.Id, saved.Id), Assert.Single(captures));
+    }
+
     [Fact(DisplayName = "Runtime copy hold creates note request")]
     public static async Task RuntimeCopyHoldCreatesNoteRequest()
     {

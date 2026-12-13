@@ -613,9 +613,22 @@ internal sealed class ZetlProjectService
             return ReservedBucketName(command);
         }
 
-        var bucket = store.AddBucket(
-            project,
-            BucketDefinition(payload.Name, payload.ParentBucketId, payload.Settings, payload.RenderKind));
+        var definition = BucketDefinition(payload.Name, payload.ParentBucketId, payload.Settings, payload.RenderKind);
+        if (payload.GroupSlipIds is { } requested)
+        {
+            var ids = requested.ToHashSet(StringComparer.Ordinal);
+            var parent = project.Buckets.FirstOrDefault(bucket => bucket.Id == payload.ParentBucketId);
+            if (ZetlBucketRenderKinds.Normalize(payload.RenderKind) != ZetlBucketRenderKinds.Group
+                || parent is null || ZetlStateRules.IsDeletedBucket(parent)
+                || ids.Count == 0 || ids.Count != requested.Count
+                || parent.Slips.Count(slip => ids.Contains(slip.Id)) != ids.Count)
+                return ValidationError(command, "group_slips_invalid", "Select slips that still belong to the same bucket.");
+
+            var group = store.AddGroupFromSlips(project, parent, definition, ids);
+            Publish(project, ZetlChangeKind.Updated, ZetlEntityKind.Project, project.Id, entityRevision: null);
+            return Success(command, project, ZetlProjectSnapshotMapper.ToSnapshot(group));
+        }
+        var bucket = store.AddBucket(project, definition);
         var snapshot = ZetlProjectSnapshotMapper.ToSnapshot(bucket);
         Publish(project, ZetlChangeKind.Created, ZetlEntityKind.Bucket, bucket.Id, bucket.Revision);
         return Success(command, project, snapshot);
@@ -653,10 +666,23 @@ internal sealed class ZetlProjectService
                 "A bucket cannot be moved beneath one of its descendants.");
         }
 
+        if (payload.SetGroupPlacement && payload.GroupPlacement is { } placement)
+        {
+            var parent = project.Buckets.FirstOrDefault(item => item.Id == payload.ParentBucketId);
+            if (ZetlBucketRenderKinds.Normalize(payload.RenderKind ?? bucket.RenderKind) != ZetlBucketRenderKinds.Group
+                || parent is null || ZetlStateRules.IsDeletedBucket(parent)
+                || placement.BeforeSlipId is { } anchor && !parent.Slips.Any(slip => slip.Id == anchor))
+                return ValidationError(command, "group_slot_invalid", "Place the group beside slips in its parent bucket.");
+        }
+
         store.UpdateBucket(
             project,
             bucket,
-            BucketDefinition(payload.Name, payload.ParentBucketId, payload.Settings, payload.RenderKind));
+            BucketDefinition(payload.Name, payload.ParentBucketId, payload.Settings, payload.RenderKind) with
+            {
+                SetGroupPlacement = payload.SetGroupPlacement,
+                GroupPlacement = payload.GroupPlacement
+            });
         var snapshot = ZetlProjectSnapshotMapper.ToSnapshot(bucket);
         Publish(project, ZetlChangeKind.Updated, ZetlEntityKind.Bucket, bucket.Id, bucket.Revision);
         return Success(command, project, snapshot);

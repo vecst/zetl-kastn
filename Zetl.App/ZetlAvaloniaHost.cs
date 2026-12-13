@@ -163,6 +163,11 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
             () => (ZetlOwnWindow)ZetlWindowTag.ReadForeground());
         coordinator.RegisterActions(router);
         gestures.SetContextProvider(CaptureHelperPolicy);
+        coordinator.CaptureCompleted += (_, capture) =>
+        {
+            if (Dispatcher.UIThread.CheckAccess()) popups.RecordCapture(capture);
+            else Dispatcher.UIThread.Post(() => popups.RecordCapture(capture));
+        };
 
         ApplySettings();
         try
@@ -236,7 +241,7 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
             {
                 coordinator.CancelPending(context.KeyCode, context.ShiftLane, context.ComboId);
                 Dispatcher.UIThread.Post(() => holdIndicator.End(false));
-            }, (_, held) => Dispatcher.UIThread.Post(() => holdIndicator.End(held)), OnHelperDisconnected)))
+            }, (_, held) => Dispatcher.UIThread.Post(() => holdIndicator.End(held)), OnHelperDisconnected, OnHelperRestored)))
         {
             shortcutsOff = true;
             var problem = gestures.SetupProblem ?? (OperatingSystem.IsWindows()
@@ -334,7 +339,18 @@ internal sealed class ZetlAvaloniaHost : IZetlDispatcher, IDisposable
         tray.SetShortcutsOff(true);
         holdIndicator.End(false);
         Log($"Shortcuts are off: {problem}");
-        notifications.Show("Shortcuts are off. Open Zetl's menu and choose Reconnect Shortcuts when you're ready.");
+        notifications.Show(gestures is ZetlReconnectableGestureSource { WaitingForUnlock: true }
+            ? "Shortcuts paused. They'll return when the desktop is awake and unlocked."
+            : "Shortcuts are off. Open Zetl's menu and choose Reconnect Shortcuts when you're ready.");
+    });
+
+    private void OnHelperRestored() => Dispatcher.UIThread.Post(() =>
+    {
+        if (disposed || gestures.SetupProblem is not null) return;
+        shortcutsOff = false;
+        helperWasConnected = true;
+        tray.SetShortcutsOff(false);
+        Log("Shortcuts restored after desktop wake/unlock.");
     });
 
     private async Task ReconnectShortcutsAsync()

@@ -11,9 +11,8 @@ namespace KASTN;
 
 // Side-pane drag-and-drop (UI roadmap item 11): drag a slip onto a bucket to move
 // it, onto another slip to reorder/move-before it, or drag a bucket onto another
-// bucket to re-parent it (onto empty space to promote it to top level). Every drop
-// is one of the existing sole-writer commands (MoveSlip / ReorderSlip / UpdateBucket)
-// — no new persisted state, and the protected Deleted bucket is never dragged or hit.
+// bucket to re-parent it (onto empty space to promote it to top level). Dropping
+// a group beside a direct slip sets its position in their shared parent.
 internal partial class MainWindow
 {
     private static readonly DataFormat<string> DragNodeFormat =
@@ -418,7 +417,12 @@ internal partial class MainWindow
             if (busy is null) return;
             // Deferring refresh coalesces ordinary mutation events without
             // suppressing project navigation or explicit snapshots.
-            using var gesture = BeginGesture(plan.Action == KastnDropAction.SlipMove ? "Move slips" : "Move bucket");
+            using var gesture = BeginGesture(plan.Action switch
+            {
+                KastnDropAction.SlipMove => "Move slips",
+                KastnDropAction.GroupPlace => "Place group",
+                _ => "Move bucket"
+            });
             await using var refreshBatch = connection.DeferRefresh();
             var result = await operation.ExecuteAsync(async (command, payload) =>
             {
@@ -460,6 +464,7 @@ internal partial class MainWindow
                 : result.Status != KastnMoveStatus.Completed ? result.ConfirmedCommands > 0
                     ? $"Move partly completed. {result.Error}" : result.Error
                 : editorState.IsDirty ? "Unsaved changes."
+                : plan.Action == KastnDropAction.GroupPlace ? "Group moved."
                 : plan.Action != KastnDropAction.SlipMove ? "Bucket moved."
                 : result.CompletedItems == 1 ? "Slip moved." : $"{result.CompletedItems} slips moved.";
         }

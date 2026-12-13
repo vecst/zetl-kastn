@@ -61,7 +61,10 @@ internal static class LinuxKeyHelperIdentity
                 || sd_bus_path_encode("/org/freedesktop/login1/session", id, out path) < 0) return null;
             if (sd_bus_get_property_trivial(bus, "org.freedesktop.login1", Marshal.PtrToStringUTF8(path)!,
                 "org.freedesktop.login1.Session", "LockedHint", 0, (byte)'b', out var locked) < 0) return null;
-            return new(id, uid, sd_session_is_active(id) > 0, localDesktop, locked == 0);
+            if (sd_bus_get_property_trivial(bus, "org.freedesktop.login1", "/org/freedesktop/login1",
+                "org.freedesktop.login1.Manager", "PreparingForSleep", 0, (byte)'b', out var sleeping) < 0) return null;
+            return new(id, uid, sd_session_is_active(id) > 0, localDesktop, locked == 0,
+                PreparingForSleep: sleeping != 0);
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {

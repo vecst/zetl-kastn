@@ -74,6 +74,7 @@ internal partial class BoardWindow : ZetlPopupWindow
             {
                 SaveEditingNote();
                 RefreshSelectedProject();
+                RememberSelection();
             }
         };
         activeProjectBox.IsCheckedChanged += (_, _) => ToggleActiveProjectFromControl();
@@ -86,6 +87,8 @@ internal partial class BoardWindow : ZetlPopupWindow
 
             SaveEditingNote();
             store.SetActiveBucket(ActiveProject, bucket.Id);
+            RefreshSelectedBucket();
+            RememberSelection();
         };
         bucketList.DoubleTapped += async (_, _) => await ShowBucketSettingsAsync();
         noteList.SelectionChanged += (_, _) =>
@@ -94,8 +97,12 @@ internal partial class BoardWindow : ZetlPopupWindow
             {
                 SaveEditingNote();
                 RefreshSelectedNote();
+                RememberSelection();
             }
         };
+        // Clicking the already selected row is still a deliberate view, even
+        // when it does not raise SelectionChanged after a background capture.
+        noteList.PointerPressed += (_, _) => { if (!refreshing) RememberSelection(); };
         bucketKindBox.SelectionChanged += (_, _) =>
         {
             if (!refreshing
@@ -107,7 +114,11 @@ internal partial class BoardWindow : ZetlPopupWindow
         };
 
         newProjectButton.Click += async (_, _) => await AddProjectAsync();
-        Activated += (_, _) => RefreshProjectCreationFlyout();
+        Activated += (_, _) =>
+        {
+            RefreshProjectCreationFlyout();
+            if (!refreshing) RememberSelection();
+        };
         deleteProjectButton.Click += async (_, _) => await DeleteProjectAsync();
         reactivateProjectButton.Click += (_, _) =>
         {
@@ -171,6 +182,7 @@ internal partial class BoardWindow : ZetlPopupWindow
     public string? ShownProjectId => ActiveProject?.Id;
 
     public string? RememberedProjectId { get; set; }
+    internal ZetlBoardNavigation Navigation { get; set; } = new();
 
     private ZetlProject? ActiveProject => projectBox.SelectedItem as ZetlProject;
 
@@ -180,7 +192,24 @@ internal partial class BoardWindow : ZetlPopupWindow
 
     public void ShowActiveProject()
     {
+        if (store is null || retired) return;
+        SaveEditingNote();
         RefreshFromStore(preferActiveProject: true);
+        RememberSelection();
+        var selected = noteList.SelectedItem;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (retired || !ReferenceEquals(selected, noteList.SelectedItem)) return;
+            if (bucketList.SelectedItem is { } bucket) bucketList.ScrollIntoView(bucket);
+            if (selected is not null) noteList.ScrollIntoView(selected);
+        }, DispatcherPriority.Loaded);
+    }
+
+    private void RememberSelection(bool intentional = true)
+    {
+        if (ActiveProject is { } project)
+            Navigation.Remember(new(project.Id, ActiveBucket?.Id, ActiveNote?.Id),
+                store.GetActiveProject(shiftedLane)?.Id, intentional);
     }
 
     private void OnStoreChanged(object? sender, EventArgs args)
@@ -204,11 +233,16 @@ internal partial class BoardWindow : ZetlPopupWindow
         var selectedBucketId = ActiveBucket?.Id;
         var selectedNoteId = ActiveNote?.Id ?? noteDraft.Slip?.Id;
         var activeProjectId = store.GetActiveProject(shiftedLane)?.Id;
+        var capture = preferActiveProject ? Navigation.PendingCapture : null;
+        var capturedProject = capture is null ? null : store.State.Projects.FirstOrDefault(project =>
+            project.Id == capture.ProjectId && project.Buckets.Any(bucket => !ZetlStateRules.IsDeletedBucket(bucket)
+                && bucket.Slips.Any(slip => slip.Id == capture.SlipId)));
 
         refreshing = true;
         try
         {
-            var firstChoiceId = preferActiveProject ? activeProjectId : selectedProjectId;
+            var firstChoiceId = preferActiveProject
+                ? capturedProject?.Id ?? Navigation.OpeningProject(activeProjectId) : selectedProjectId;
             var secondChoiceId = preferActiveProject ? selectedProjectId : activeProjectId;
             // With nothing active or selected, a Board reopens on the project this
             // lane's Board last showed; failing that, the Shift Board opens on the
@@ -231,6 +265,17 @@ internal partial class BoardWindow : ZetlPopupWindow
 
             projectBox.ItemsSource = store.State.Projects.ToList();
             projectBox.SelectedItem = chosen;
+            if (preferActiveProject && chosen is not null)
+            {
+                var remembered = chosen.Id == capturedProject?.Id ? capture : Navigation.Viewed(chosen.Id);
+                if (remembered is not null)
+                {
+                    // Follow a captured/viewed slip if it moved within its project.
+                    selectedBucketId = chosen.Buckets.FirstOrDefault(bucket => !ZetlStateRules.IsDeletedBucket(bucket)
+                        && bucket.Slips.Any(slip => slip.Id == remembered.SlipId))?.Id ?? remembered.BucketId;
+                    selectedNoteId = remembered.SlipId;
+                }
+            }
             RefreshSelectedProject(selectedBucketId, selectedNoteId);
         }
         finally
@@ -709,6 +754,7 @@ internal partial class BoardWindow : ZetlPopupWindow
     protected override void OnPopupClosing()
     {
         SaveEditingNote();
+        RememberSelection(intentional: false);
     }
 
     private void CloseBoard()

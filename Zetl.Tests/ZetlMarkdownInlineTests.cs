@@ -15,6 +15,40 @@ public class ZetlMarkdownInlineTests
         Length = length
     };
 
+    [Fact]
+    public void WordTypographySurvivesAnOverlappingEmphasisRangeInHtml()
+    {
+        var styled = ZetlMarkdown.ApplyInlineStyleMarkers("one two three",
+        [
+            Range(ZetlInlineStyleKinds.Strike, 0, 7),
+            Range(ZetlInlineStyleKinds.FontSize, 4, 3) with { Value = "24" },
+            Range(ZetlInlineStyleKinds.TextColor, 4, 9) with { Value = "#dc2626" }
+        ]);
+        var html = ZetlMarkdown.InlinesToHtml(styled);
+        Assert.Contains("<del>one <span style=\"font-size:24pt\"><span style=\"color:#DC2626\">two</span></span></del>", html);
+        Assert.EndsWith("<span style=\"color:#DC2626\"> three</span>", html);
+    }
+
+    [Fact]
+    public void WordTypographyInsideInlineCodeDoesNotExposeFormattingMarkers()
+    {
+        var styled = ZetlMarkdown.ApplyInlineStyleMarkers("one two",
+        [
+            Range(ZetlInlineStyleKinds.Code, 0, 7),
+            Range(ZetlInlineStyleKinds.FontSize, 4, 3) with { Value = "24" }
+        ]);
+        Assert.Equal("<code>one </code><span style=\"font-size:24pt\"><code>two</code></span>",
+            ZetlMarkdown.InlinesToHtml(styled));
+    }
+
+    [Fact]
+    public void UnderlineAndBoldOnOverlappingWordsRenderWithoutLeakingMarkers()
+    {
+        var styled = ZetlMarkdown.ApplyInlineStyleMarkers("one two three",
+            [Range(ZetlInlineStyleKinds.Bold, 0, 7), Range(ZetlInlineStyleKinds.Underline, 4, 9)]);
+        Assert.Equal("<strong>one <u>two</u></strong><u> three</u>", ZetlMarkdown.InlinesToHtml(styled));
+    }
+
     [Fact] public void BoldAndItalicOnTheSameRangeRenderNested()
     {
         // Bold + italic on one range emit adjacent same-char markers

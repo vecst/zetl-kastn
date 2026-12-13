@@ -40,6 +40,11 @@ internal static class ZetlOverlayWindows
     {
         if (OperatingSystem.IsLinux() && window.TryGetPlatformHandle()?.Handle is { } handle)
         {
+            // The window manager clears _NET_WM_STATE when a reused window
+            // hides. Avalonia only sends SKIP_TASKBAR when this property
+            // changes, so refresh it while still hidden, before every map.
+            window.ShowInTaskbar = true;
+            window.ShowInTaskbar = false;
             ZetlX11Activation.NeverFocus(handle);
         }
     }

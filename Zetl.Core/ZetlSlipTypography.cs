@@ -1,3 +1,6 @@
+using System.Globalization;
+using ZETL.Contracts;
+
 namespace ZETL;
 
 /// <summary>
@@ -24,6 +27,27 @@ internal static class ZetlSlipTypography
 
     public static int NormalizeFontSize(int value) =>
         value <= 0 ? 0 : Math.Clamp(value, MinimumFontSize, MaximumFontSize);
+
+    public static string? NormalizeInlineValue(string kind, string? value)
+    {
+        var normalized = kind switch
+        {
+            ZetlInlineStyleKinds.FontFamily => SafeFontFamily(value),
+            ZetlInlineStyleKinds.FontSize when int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var size)
+                && size > 0 => NormalizeFontSize(size).ToString(CultureInfo.InvariantCulture),
+            ZetlInlineStyleKinds.TextColor => NormalizeTextColor(value),
+            _ => ""
+        };
+        return normalized.Length > 0 ? normalized : null;
+    }
+
+    public static string SafeFontFamily(string? value)
+    {
+        var family = NormalizeFontFamily(value);
+        return family.Length > 0
+            && family.All(character => char.IsLetterOrDigit(character) || character is ' ' or '-' or '_' or '.')
+            ? family : "";
+    }
 
     public static string NormalizeTextColor(string? value)
     {

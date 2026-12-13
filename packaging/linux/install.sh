@@ -86,8 +86,8 @@ refresh_desktop
 echo "Installed $("$app_dir/Zetl" --version) to $app_dir."
 [ "$autostart_wanted" = 1 ] && echo "Zetl will start when you log in."
 
-if systemctl is-active --quiet zetl-key-helper.socket 2>/dev/null; then
-    echo "System key helper socket is active. Start Zetl as your normal user."
+if bash "$app_dir/key-helper/install-key-helper.sh" --status >/dev/null 2>&1; then
+    echo "System key helper is installed and active. Start Zetl as your normal user."
 else
     echo "Install the matching system key helper once (also rerun this when updating):"
     echo "  sudo bash \"$app_dir/key-helper/install-key-helper.sh\""

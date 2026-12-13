@@ -259,6 +259,33 @@ internal sealed partial class ZetlStateStore
         }
     }
 
+    internal ZetlBucket AddGroupFromSlips(ZetlProject project, ZetlBucket parent, ZetlBucketDefinition definition,
+        IReadOnlySet<string> selectedIds)
+    {
+        lock (stateGate)
+        {
+            var selected = parent.Slips.Where(slip => selectedIds.Contains(slip.Id)).ToArray();
+            var following = parent.Slips.SkipWhile(slip => !selectedIds.Contains(slip.Id))
+                .FirstOrDefault(slip => !selectedIds.Contains(slip.Id));
+            var group = CreateBucket(definition.Name);
+            ApplyBucketDefaults(group);
+            project.Buckets.Add(group);
+            ApplyBucketDefinition(project, group, definition with
+            {
+                SetGroupPlacement = true,
+                GroupPlacement = new ZetlGroupPlacement(following?.Id)
+            });
+            parent.Slips.RemoveAll(slip => selectedIds.Contains(slip.Id));
+            foreach (var slip in selected)
+            {
+                slip.Revision++;
+                group.Slips.Add(slip);
+            }
+            PersistProject(project);
+            return group;
+        }
+    }
+
     public void UpdateBucket(ZetlProject project, ZetlBucket bucket, ZetlBucketDefinition definition)
     {
         lock (stateGate)
@@ -294,6 +321,7 @@ internal sealed partial class ZetlStateStore
             bucket.Name = NormalizeName(definition.Name, "Bucket");
         }
 
+        var oldParent = bucket.ParentBucketId;
         bucket.ParentBucketId = definition.ParentBucketId != bucket.Id
             && project.Buckets.Any(item => item.Id == definition.ParentBucketId && !IsDeletedBucket(item))
                 ? definition.ParentBucketId
@@ -311,6 +339,10 @@ internal sealed partial class ZetlStateStore
         {
             bucket.RenderKind = ZetlBucketRenderKinds.Normalize(definition.RenderKind);
         }
+        if (definition.SetGroupPlacement)
+            bucket.GroupPlacement = definition.GroupPlacement;
+        else if (oldParent != bucket.ParentBucketId || bucket.RenderKind != ZetlBucketRenderKinds.Group)
+            bucket.GroupPlacement = null;
     }
 
     // Reposition a bucket among its siblings (buckets sharing its parent) in the flat

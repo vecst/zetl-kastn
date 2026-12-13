@@ -1,5 +1,6 @@
 using ZETL;
 using ZETL.Contracts;
+using System.Globalization;
 
 namespace KASTN;
 
@@ -45,6 +46,7 @@ internal partial class MainWindow
         var batchStatus = choice.Value.Length == 0
             ? "reset to the default font"
             : $"set in {choice.Label}";
+        if (await ApplySelectedTypographyAsync(ZetlInlineStyleKinds.FontFamily, choice.Value, singleStatus)) return;
         await ApplySlipTypographyPropertyAsync(
             singleStatus,
             batchStatus,
@@ -64,6 +66,8 @@ internal partial class MainWindow
         var batchStatus = choice.Value == 0
             ? "reset to the default font size"
             : $"set to {choice.Value} pt";
+        if (await ApplySelectedTypographyAsync(ZetlInlineStyleKinds.FontSize,
+            choice.Value.ToString(CultureInfo.InvariantCulture), singleStatus)) return;
         await ApplySlipTypographyPropertyAsync(
             singleStatus,
             batchStatus,
@@ -83,6 +87,7 @@ internal partial class MainWindow
         var batchStatus = choice.Value.Length == 0
             ? "reset to the default text color"
             : $"colored {choice.Label.ToLowerInvariant()}";
+        if (await ApplySelectedTypographyAsync(ZetlInlineStyleKinds.TextColor, choice.Value, singleStatus)) return;
         await ApplySlipTypographyPropertyAsync(
             singleStatus,
             batchStatus,
@@ -107,11 +112,8 @@ internal partial class MainWindow
         await ApplyBatchAsync(batchStatus, (slip, _) => build(slip.Text));
     }
 
-    // Bold/italic/strike are whole-slip render properties (like alignment and the
-    // note kind) — nothing is written into the body text, and inline emphasis
-    // stays typed Markdown. A single selection toggles the flag; a multi-selection
-    // applies uniformly (styled when any selected slip is still unstyled). Bold on
-    // a bucket title toggles the heading's own bold instead.
+    // Without a word selection, toggle the whole-slip flag. A batch applies
+    // one value to every selected slip, and Bold can also target a bucket heading.
     private async Task ToggleSlipStyleAsync(string kind)
     {
         if (kind == ZetlInlineStyleKinds.Bold && TitleModeBucket() is { } bucket)

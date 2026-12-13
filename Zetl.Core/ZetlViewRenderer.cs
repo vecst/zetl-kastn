@@ -39,6 +39,9 @@ internal sealed record ZetlViewGroup(
     // How Kastn renders this group: "" (a normal section), or "group"/"table"/"latex"
     // when the source bucket is a structural container.
     public string RenderKind { get; init; } = "";
+    public string? ContinuationAfterGroupId { get; init; }
+    public bool IsContinuation => ContinuationAfterGroupId is not null;
+    public int? SectionIndex { get; init; }
 
     // The heading level the renderers use: an explicit per-section level, else the
     // depth-based default (h2 for top level).
@@ -153,11 +156,15 @@ internal static class ZetlViewRenderer
                 group => (IReadOnlyList<ZetlSlipSnapshot>)group.ToList(),
                 StringComparer.Ordinal);
 
-        if (view.Sections.Count > 0)
-        {
-            return BuildSectionGroups(project, view, slipsByBucketId);
-        }
+        return view.Sections.Count > 0
+            ? BuildSectionGroups(project, view, slipsByBucketId)
+            : BuildBucketGroups(project, slipsByBucketId, bucketsById);
+    }
 
+    private static IReadOnlyList<ZetlViewGroup> BuildBucketGroups(ZetlProjectSnapshot project,
+        Dictionary<string, IReadOnlyList<ZetlSlipSnapshot>> slipsByBucketId,
+        Dictionary<string, ZetlBucketSnapshot> bucketsById)
+    {
         var groups = new List<ZetlViewGroup>();
         var numberer = new ZetlOutlineNumberer();
         var childrenByParentId = project.Buckets
@@ -167,6 +174,7 @@ internal static class ZetlViewRenderer
                 group => (IReadOnlyList<ZetlBucketSnapshot>)group.ToList(),
                 StringComparer.Ordinal);
         var emittedBucketIds = new HashSet<string>(StringComparer.Ordinal);
+        ILookup<string, ZetlSlipSnapshot>? allSlipsByBucket = null;
 
         foreach (var bucket in project.Buckets.Where(bucket => bucket.ParentBucketId is null))
         {
@@ -200,23 +208,54 @@ internal static class ZetlViewRenderer
 
             slipsByBucketId.TryGetValue(bucket.Id, out var bucketSlips);
             var depth = ZetlTreeText.BucketDepth(bucket, bucketsById);
-            groups.Add(new ZetlViewGroup(bucket.Name.Trim(), depth, bucket, bucketSlips ?? [])
+            var heading = new ZetlViewGroup(bucket.Name.Trim(), depth, bucket, bucketSlips ?? [])
             {
                 OutlineNumber = numberer.Next(depth),
                 HeadingAlign = bucket.HeadingAlign,
                 HeadingBold = bucket.HeadingBold,
                 HeadingLevel = bucket.HeadingLevel,
                 RenderKind = ZetlBucketRenderKinds.Normalize(bucket.RenderKind)
-            });
+            };
 
             if (!childrenByParentId.TryGetValue(bucket.Id, out var children))
             {
+                groups.Add(heading);
                 return;
+            }
+
+            var placed = children.Where(child => ZetlGroupOrder.IsPlaced(child) && HasVisibleContent(child)).ToArray();
+            if (placed.Length == 0)
+            {
+                groups.Add(heading);
+            }
+            else
+            {
+                allSlipsByBucket ??= project.Slips.ToLookup(slip => slip.BucketId, StringComparer.Ordinal);
+                var visible = heading.Slips.Select(slip => slip.Id).ToHashSet(StringComparer.Ordinal);
+                var run = new List<ZetlSlipSnapshot>();
+                string? afterGroup = null;
+                void EmitRun()
+                {
+                    if (afterGroup is null || run.Count > 0)
+                        groups.Add(heading with { Slips = run.ToArray(), ContinuationAfterGroupId = afterGroup });
+                    run.Clear();
+                }
+                foreach (var item in ZetlGroupOrder.Interleave(allSlipsByBucket[bucket.Id], placed))
+                {
+                    if (item.Group is { } child)
+                    {
+                        EmitRun();
+                        AddRenderableBucket(child);
+                        afterGroup = child.Id;
+                    }
+                    else if (item.Slip is { } slip && visible.Contains(slip.Id)) run.Add(slip);
+                }
+                EmitRun();
             }
 
             foreach (var child in children)
             {
-                AddRenderableBucket(child);
+                if (!ZetlGroupOrder.IsPlaced(child)) AddRenderableBucket(child);
             }
         }
     }
@@ -229,6 +268,8 @@ internal static class ZetlViewRenderer
         var bucketsByName = project.Buckets
             .GroupBy(bucket => bucket.Name.Trim(), StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.ToList(), StringComparer.OrdinalIgnoreCase);
+        if (project.Buckets.Any(ZetlGroupOrder.IsPlaced))
+            return BuildPlacedSectionGroups(project, view, slipsByBucketId, bucketsByName);
 
         var groups = new List<ZetlViewGroup>();
         var numberer = new ZetlOutlineNumberer();
@@ -270,9 +311,84 @@ internal static class ZetlViewRenderer
         return groups;
     }
 
+    private static IReadOnlyList<ZetlViewGroup> BuildPlacedSectionGroups(ZetlProjectSnapshot project,
+        ZetlViewDocument view, Dictionary<string, IReadOnlyList<ZetlSlipSnapshot>> slipsByBucketId,
+        Dictionary<string, List<ZetlBucketSnapshot>> bucketsByName)
+    {
+        var bucketsById = project.Buckets.ToDictionary(bucket => bucket.Id, StringComparer.Ordinal);
+        var partsByBucket = new Dictionary<string, List<ZetlViewGroup>>(StringComparer.Ordinal);
+        foreach (var part in BuildBucketGroups(project, slipsByBucketId, bucketsById))
+        {
+            if (part.HeaderBucket is not { } bucket) continue;
+            AddPart(bucket.Id, part);
+            while (bucket.ParentBucketId is { } parentId && bucketsById.TryGetValue(parentId, out var parent))
+            {
+                if (ZetlGroupOrder.IsPlaced(bucket)) AddPart(parentId, part);
+                bucket = parent;
+            }
+        }
+
+        var result = new List<ZetlViewGroup>();
+        var numberer = new ZetlOutlineNumberer();
+        for (var index = 0; index < view.Sections.Count; index++)
+        {
+            var section = view.Sections[index];
+            var matches = section.Buckets.SelectMany(name => bucketsByName.GetValueOrDefault(name.Trim()) ?? [])
+                .DistinctBy(bucket => bucket.Id).ToArray();
+            var included = new HashSet<ZetlViewGroup>(ReferenceEqualityComparer.Instance);
+            var matchedIds = matches.Select(bucket => bucket.Id).ToHashSet(StringComparer.Ordinal);
+            var run = new List<ZetlSlipSnapshot>();
+            ZetlViewGroup? heading = null;
+            string? afterGroup = null;
+            void EmitRun()
+            {
+                if (heading is not null && (afterGroup is null || run.Count > 0))
+                    result.Add(heading with { Slips = run.ToArray(), ContinuationAfterGroupId = afterGroup });
+                run.Clear();
+            }
+
+            foreach (var match in matches)
+            {
+                if (ZetlGroupOrder.IsPlaced(match) && match.ParentBucketId is { } parent && matchedIds.Contains(parent))
+                    continue;
+                if (!partsByBucket.TryGetValue(match.Id, out var parts) || !parts.Any(part => part.Slips.Count > 0)) continue;
+                foreach (var part in parts)
+                {
+                    if (!included.Add(part)) continue;
+                    heading ??= new ZetlViewGroup(section.Title.Trim(), 0, matches[0], [])
+                    {
+                        OutlineNumber = numberer.Next(0), SectionIndex = index,
+                        HeadingAlign = section.HeadingAlign, HeadingBold = section.HeadingBold, HeadingLevel = section.HeadingLevel
+                    };
+                    if (part.HeaderBucket!.Id == match.Id)
+                    {
+                        run.AddRange(part.Slips);
+                        continue;
+                    }
+                    EmitRun();
+                    var depth = Math.Max(1, part.Depth - ZetlTreeText.BucketDepth(match, bucketsById));
+                    result.Add(part with
+                    {
+                        Depth = depth, SectionIndex = index,
+                        OutlineNumber = part.IsContinuation ? "" : numberer.Next(depth)
+                    });
+                    afterGroup = part.HeaderBucket.Id;
+                }
+            }
+            EmitRun();
+        }
+        return result;
+
+        void AddPart(string bucketId, ZetlViewGroup part)
+        {
+            if (!partsByBucket.TryGetValue(bucketId, out var list)) partsByBucket[bucketId] = list = [];
+            list.Add(part);
+        }
+    }
+
     private static string RenderFormatted(ZetlProjectSnapshot project, IReadOnlyList<ZetlViewGroup> groups) =>
         ZetlTreeText.Formatted(project.Name, groups.Select(group =>
-            (group.Heading, group.Depth, group.Slips.Select(SlipText))));
+            (group.IsContinuation ? "" : group.Heading, group.Depth, group.Slips.Select(SlipText))));
 
     private static string RenderPlain(IReadOnlyList<ZetlViewGroup> groups)
     {
@@ -359,7 +475,7 @@ internal static class ZetlViewRenderer
         foreach (var group in groups)
         {
             var level = group.EffectiveLevel;
-            parts.Add($"{new string('#', level)} {HeadingText(group, view)}");
+            if (!group.IsContinuation) parts.Add($"{new string('#', level)} {HeadingText(group, view)}");
             parts.Add("");
             // Ordered notes are numbered over their run; any non-ordered note, picture,
             // or block-structured note restarts the count.
@@ -685,14 +801,14 @@ internal static class ZetlViewRenderer
         foreach (var group in groups)
         {
             // A container bucket ("group") wraps its heading and slips in a bordered box.
-            var isGroup = group.RenderKind == ZetlBucketRenderKinds.Group;
+            var isGroup = group.RenderKind == ZetlBucketRenderKinds.Group && !group.IsContinuation;
             if (isGroup)
             {
                 BeginHtmlPart(builder).Append("<section class=\"kastn-group\">");
             }
 
             var level = group.EffectiveLevel;
-            if (headings)
+            if (headings && !group.IsContinuation)
             {
                 BeginHtmlPart(builder).Append("<h").Append(level).Append(HeadingStyleAttribute(group)).Append('>');
                 ZetlHtml.AppendEscaped(builder, HeadingText(group, view));
@@ -872,14 +988,19 @@ internal static class ZetlViewRenderer
         string text)
     {
         text ??= "";
-        if ((!slip.Bold && !slip.Italic && !slip.Strike)
-            || text.Length == 0
-            || SlipBlockKind(slip) == ZetlBlockKinds.Code)
+        if (SlipBlockKind(slip) == ZetlBlockKinds.Code) return [];
+        if ((!slip.Bold && !slip.Italic && !slip.Strike) || text.Length == 0)
         {
             return slip.InlineStyles;
         }
 
-        var styles = new List<ZetlInlineStyleRange>(slip.InlineStyles);
+        var styles = slip.InlineStyles.Where(style => style.Kind switch
+        {
+            ZetlInlineStyleKinds.Bold => !slip.Bold,
+            ZetlInlineStyleKinds.Italic => !slip.Italic,
+            ZetlInlineStyleKinds.Strike => !slip.Strike,
+            _ => true
+        }).ToList();
         var inFence = false;
         var lineStart = 0;
         var i = 0;
@@ -948,16 +1069,7 @@ internal static class ZetlViewRenderer
     // ZetlSlipTypography; these helpers give the UI/PDF/HTML paths one read contract.
     // Font-family is additionally restricted to a single CSS-safe family name so a
     // hand-edited snapshot cannot append another declaration to an HTML style.
-    public static string SlipFontFamily(ZetlSlipSnapshot slip)
-    {
-        var value = ZetlSlipTypography.NormalizeFontFamily(slip.FontFamily);
-        return value.Length > 0
-            && value.All(character =>
-                char.IsLetterOrDigit(character)
-                || character is ' ' or '-' or '_' or '.')
-            ? value
-            : "";
-    }
+    public static string SlipFontFamily(ZetlSlipSnapshot slip) => ZetlSlipTypography.SafeFontFamily(slip.FontFamily);
 
     public static int SlipFontSize(ZetlSlipSnapshot slip) =>
         ZetlSlipTypography.NormalizeFontSize(slip.FontSize);

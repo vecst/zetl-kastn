@@ -58,9 +58,14 @@ artifacts, not a published release.
 - Hold both Shifts and press Escape. Typing must remain available; the tray
   should report shortcuts off. It must stay released until **Reconnect
   Shortcuts** is chosen from Zetl's menu. Reconnect with all keys released.
-- Lock/unlock and switch away/back. Shortcuts should release while unauthorized;
-  after returning, use **Reconnect Shortcuts**. Re-arm is currently explicit,
-  including after session loss; it never silently overrides panic release.
+- Lock/unlock twice. Shortcuts should release while locked and return
+  automatically in that same active, unlocked session, with all keys released.
+  Confirm ordinary typing and held Ctrl+B after each unlock without using the
+  tray. Screen power-off is separate from system suspend; do not enable suspend
+  on an installation with a known resume failure.
+- Use panic release, then lock/unlock: shortcuts must remain off until explicit
+  **Reconnect Shortcuts**. Also verify that switching sessions, missing metadata,
+  or a helper failure never silently rearms shortcuts.
 - Quit Zetl and restart it. Restart/stop the helper through systemctl and check
   release/reconnect. Try hotplugging a keyboard and starting with a key held.
 
@@ -115,7 +120,7 @@ Before migrating permissions, the old desktop binaries remain available for
 comparison. To roll back a helper update, use the root-owned installer:
 
 ```bash
-sudo bash /usr/libexec/zetl-key-helper/install-key-helper.sh --rollback
+sudo bash /var/lib/zetl-key-helper/install-key-helper.sh --rollback
 ```
 
 There is no previous helper before its first installation. Uninstalling it

@@ -5,7 +5,7 @@ After=zetl-key-helper.socket systemd-logind.service systemd-modules-load.service
 
 [Service]
 Type=exec
-ExecStart=/usr/libexec/zetl-key-helper/zetl-key-helper
+ExecStart=/var/lib/zetl-key-helper/zetl-key-helper
 User=zetl-key-helper
 Group=zetl-key-helper
 SupplementaryGroups=input

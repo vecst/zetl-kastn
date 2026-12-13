@@ -82,6 +82,16 @@ Held Ctrl+F (find in Zetl), held Ctrl+S (checkpoint), a portable
 text-interaction layer, and other candidates:
 [`hold-shortcut-ideas-discussion.md`](hold-shortcut-ideas-discussion.md).
 
+## Replay
+
+### Optional skip after a failed image paste
+
+Preserve mixed text/image Replay. Lukas proposed a setting that, after an image
+paste fails, continues to the next text slip and excludes that failed image
+from further attempts in the current Replay session. The image stays available
+for later use. Not an agreed default or scheduled implementation; see
+[the December 12 report and open questions](replay-image-failure-notes.md).
+
 ## Extension loader
 
 Power users who adopt Zetl will want to mod it; extensions are the cleanest way
@@ -186,6 +196,11 @@ project history, inspectors, Markdown/HTML copy and print, publishing
 controls, and editor tools: the Backlog in
 [`kastn-roadmap.md`](kastn-roadmap.md#backlog). The long-term vision is
 [`kastn.md`](kastn.md).
+
+Lukas's December 12 UX proposal is a top ribbon to free right-side space for
+the slip editor and accommodate more tools. He identifies Kastn as the product
+area most in need of a UI/UX overhaul. Notes only; see
+[the ribbon proposal and design goals](kastn-roadmap.md#kastn-uiux-overhaul-top-ribbon--december-12-2026).
 
 ## Platform and packaging
 

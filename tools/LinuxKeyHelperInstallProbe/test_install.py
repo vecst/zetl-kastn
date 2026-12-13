@@ -14,6 +14,7 @@ import unittest
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--payload", required=True, type=Path)
+parser.add_argument("--legacy-helper", type=Path, help="An actual protocol-2 or protocol-3 native helper for downgrade coverage")
 args = parser.parse_args()
 mapping = Path("/proc/self/uid_map").read_text().split()
 if os.getuid() != 0 or len(mapping) < 3 or mapping[0] != "0" or mapping[1] == "0":
@@ -25,6 +26,23 @@ FILES = ["zetl-key-helper", "zetl-key-helper.service", "zetl-key-helper.socket",
 
 
 class InstallerTests(unittest.TestCase):
+    @unittest.skipUnless(args.legacy_helper, "Pass --legacy-helper for actual prior-protocol rollback coverage")
+    def test_protocol_upgrade_can_roll_back_to_the_prior_protocol_with_current_installer(self):
+        self.run_installer()
+        old = self.active / "zetl-key-helper"
+        prior_version = subprocess.check_output([str(args.legacy_helper.resolve()), "--version"], text=True)
+        self.assertIn(prior_version.strip(), ["Zetl key helper, protocol 2", "Zetl key helper, protocol 3"])
+        old.write_bytes(args.legacy_helper.resolve().read_bytes())
+        self.manifest(self.active)
+        self.run_installer()
+        self.run_installer("--rollback")
+        result = subprocess.check_output([str(self.active / "zetl-key-helper"), "--version"], text=True)
+        self.assertEqual(prior_version, result)
+        self.assertEqual((self.active / "install-key-helper.sh").read_bytes(),
+                         (self.bundle / "install-key-helper.sh").read_bytes())
+        self.run_installer("--status")
+        self.run_installer()
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="zetl-kh04-install-")
         self.base = Path(self.temporary.name)
@@ -32,8 +50,8 @@ class InstallerTests(unittest.TestCase):
         self.root.mkdir(mode=0o755)
         self.bundle = self.base / "bundle"
         shutil.copytree(payload, self.bundle)
-        self.active = self.root / "usr/libexec/zetl-key-helper"
-        self.previous = self.root / "usr/libexec/zetl-key-helper.previous"
+        self.active = self.root / "var/lib/zetl-key-helper"
+        self.previous = self.root / "var/lib/zetl-key-helper.previous"
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -46,9 +64,106 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(result.returncode == 0, succeeds, result.stdout + result.stderr)
         return result.stdout + result.stderr
 
-    def manifest(self):
-        (self.bundle / "SHA256SUMS").write_text("".join(
-            f"{hashlib.sha256((self.bundle / name).read_bytes()).hexdigest()}  {name}\n" for name in FILES))
+    def manifest(self, directory=None):
+        directory = directory or self.bundle
+        (directory / "SHA256SUMS").write_text("".join(
+            f"{hashlib.sha256((directory / name).read_bytes()).hexdigest()}  {name}\n" for name in FILES))
+
+    def legacy_install(self):
+        self.run_installer()
+        legacy = self.root / "usr/libexec/zetl-key-helper"
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        self.active.rename(legacy)
+        service = legacy / "zetl-key-helper.service"
+        service.write_text(service.read_text().replace("/var/lib/", "/usr/libexec/"))
+        (legacy / "install-key-helper.sh").write_text("#!/bin/bash\n# Old installer writes to /usr/libexec\n")
+        self.manifest(legacy)
+        shutil.copyfile(service, self.root / "etc/systemd/system/zetl-key-helper.service")
+        return legacy
+
+    def test_recovers_shipped_etc_assets_when_an_os_update_removes_usr_payload(self):
+        legacy = self.legacy_install()
+        shutil.rmtree(self.root / "usr")
+        self.run_installer()
+        self.assertTrue((self.active / "zetl-key-helper").is_file())
+        self.assertFalse(legacy.exists())
+        self.assertIn("ExecStart=/var/lib/zetl-key-helper/zetl-key-helper\n",
+                      (self.root / "etc/systemd/system/zetl-key-helper.service").read_text())
+        self.run_installer("--status")
+
+    def test_persistent_payload_survives_usr_replacement_and_can_be_uninstalled(self):
+        self.run_installer()
+        (self.root / "usr").mkdir(exist_ok=True)
+        shutil.rmtree(self.root / "usr")
+        self.run_installer("--status")
+        self.run_installer("--uninstall")
+        self.assertFalse(self.active.exists())
+
+    def test_customized_orphan_service_is_not_overwritten_during_recovery(self):
+        self.run_installer()
+        shutil.rmtree(self.active)
+        unit = self.root / "etc/systemd/system/zetl-key-helper.service"
+        customized = unit.read_text() + "\nEnvironment=CUSTOM=1\n"
+        unit.write_text(customized)
+        self.run_installer(succeeds=False)
+        self.assertEqual(unit.read_text(), customized)
+        self.assertFalse(self.active.exists())
+
+    def test_missing_payload_with_known_assets_can_be_uninstalled(self):
+        self.legacy_install()
+        shutil.rmtree(self.root / "usr")
+        self.run_installer("--uninstall")
+        self.assertFalse((self.root / "etc/systemd/system/zetl-key-helper.service").exists())
+
+    def test_legacy_update_preserves_previous_release_for_rollback(self):
+        legacy = self.legacy_install()
+        original = (legacy / "zetl-key-helper").read_bytes()
+        self.run_installer("--status")
+        (self.bundle / "zetl-key-helper").write_bytes(original + b"new persistent release")
+        self.manifest()
+        self.run_installer()
+        self.assertFalse(legacy.exists())
+        self.assertEqual((self.previous / "zetl-key-helper").read_bytes(), original)
+        self.run_installer("--rollback")
+        self.assertEqual((self.active / "zetl-key-helper").read_bytes(), original)
+        self.assertIn("ExecStart=/var/lib/", (self.active / "zetl-key-helper.service").read_text())
+        self.assertEqual((self.active / "install-key-helper.sh").read_bytes(),
+                         (self.bundle / "install-key-helper.sh").read_bytes())
+        self.run_installer("--status")
+
+    def test_legacy_rollback_migrates_both_releases_to_persistent_storage(self):
+        legacy = self.legacy_install()
+        old = legacy.with_name("zetl-key-helper.previous")
+        shutil.copytree(legacy, old)
+        original = (old / "zetl-key-helper").read_bytes()
+        (old / "zetl-key-helper").write_bytes(original + b"previous release")
+        self.manifest(old)
+        self.run_installer("--rollback")
+        self.assertEqual((self.active / "zetl-key-helper").read_bytes(), original + b"previous release")
+        self.assertEqual((self.previous / "zetl-key-helper").read_bytes(), original)
+        self.assertFalse(legacy.exists())
+        self.assertFalse(old.exists())
+        self.run_installer("--status")
+
+    def test_failed_legacy_update_restores_a_working_persistent_release(self):
+        legacy = self.legacy_install()
+        original = (legacy / "zetl-key-helper").read_bytes()
+        (self.bundle / "zetl-key-helper.modules").write_text("uinput\n# updated fixture\n")
+        self.manifest()
+        destination = self.root / "etc/modules-load.d/zetl-key-helper.conf"
+        subprocess.run(["mount", "--bind", str(destination), str(destination)], check=True)
+        try:
+            subprocess.run(["mount", "-o", "remount,bind,ro", str(destination)], check=True)
+            self.run_installer(succeeds=False)
+        finally:
+            subprocess.run(["umount", str(destination)], check=True)
+        self.assertEqual((self.active / "zetl-key-helper").read_bytes(), original)
+        self.assertTrue(legacy.exists())
+        self.assertIn("ExecStart=/var/lib/",
+                      (self.root / "etc/systemd/system/zetl-key-helper.service").read_text())
+        self.run_installer("--status")
+        self.run_installer()
+        self.assertFalse(legacy.exists())
 
     def test_install_owns_files_and_creates_only_a_locked_service_account(self):
         self.run_installer()
@@ -86,7 +201,7 @@ class InstallerTests(unittest.TestCase):
         (self.bundle / "zetl-key-helper.service").write_text("tampered")
         self.run_installer(succeeds=False)
         self.assertEqual((self.active / "SHA256SUMS").read_bytes(), before)
-        self.assertFalse((self.root / "usr/libexec/.zetl-key-helper-install-lock").exists())
+        self.assertFalse((self.root / "var/lib/.zetl-key-helper-install-lock").exists())
 
     def test_failure_after_swap_restores_assets_and_previous_rollback_history(self):
         self.run_installer()
@@ -119,14 +234,14 @@ class InstallerTests(unittest.TestCase):
     def test_destination_symlink_never_writes_outside_image(self):
         outside = self.base / "outside"
         outside.mkdir()
-        (self.root / "usr").mkdir()
-        (self.root / "usr/libexec").symlink_to(outside)
+        (self.root / "var").mkdir()
+        (self.root / "var/lib").symlink_to(outside)
         self.run_installer(succeeds=False)
         self.assertEqual(list(outside.iterdir()), [])
 
     def test_unprivileged_writable_parent_is_refused(self):
-        (self.root / "usr/libexec").mkdir(parents=True)
-        (self.root / "usr/libexec").chmod(0o777)
+        (self.root / "var/lib").mkdir(parents=True)
+        (self.root / "var/lib").chmod(0o777)
         self.run_installer(succeeds=False)
         self.assertFalse(self.active.exists())
 

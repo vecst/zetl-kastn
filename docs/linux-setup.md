@@ -31,6 +31,20 @@ For an unpacked bundle:
 sudo bash ./key-helper/install-key-helper.sh
 ```
 
+On an enforcing SELinux system such as Fedora/Bazzite, configure the native
+helper's persistent executable label once, before installing it:
+
+```bash
+sudo semanage fcontext -a -t bin_t /var/lib/zetl-key-helper/zetl-key-helper
+```
+
+Keep an existing custom helper policy/type if your administrator already supplied
+one. The installer uses `restorecon` to apply configured labels to the final
+helper and system assets after copying or rolling back files. This also covers
+staging-directory labels retained by a rename. `semanage` and `restorecon` are
+required on that setup; the `/var/lib` and `/etc` installation works with a
+read-only `/usr`.
+
 For the AppImage, the equivalent command is:
 
 ```bash
@@ -38,17 +52,20 @@ sudo ./Zetl-v<version>-linux-x86_64.AppImage --install-key-helper
 ```
 
 Only install a release you trust: this is a root installation. The helper is
-copied to `/usr/libexec/zetl-key-helper` with root-owned files; it never runs
+copied to `/var/lib/zetl-key-helper` with root-owned files; it never runs
 from the AppImage mount or your home folder. Its locked `zetl-key-helper`
 account has no login shell/home. The root-owned socket and service are installed
 under `/etc/systemd/system`; only the service joins `input`. A dedicated uinput
 rule grants its own group access and removes named uinput ACLs left by older
 rules. No human account is added to a device group.
 
-The installer supports a writable system filesystem. Immutable distributions
-need to deploy these same assets through their system-image/package mechanism;
-do not make `/usr` writable or grant the desktop account raw device access as
-a workaround. Non-systemd/non-logind and additional-seat setups are not supported.
+The installer writes to `/var/lib` and `/etc`, so replacing `/usr` during an OS
+update does not remove the helper. Older installations under `/usr/libexec` are
+migrated on update, preserving the previous helper for rollback. Distributions
+that restrict those persistent paths need to deploy the assets through their
+system-image/package mechanism; do not make `/usr` writable or grant the desktop
+account raw device access as a workaround. Non-systemd/non-logind and
+additional-seat setups are not supported.
 
 When updating, quit the old Zetl copy, install the matching helper from the new
 bundle/AppImage, then launch the new desktop app. The installer retains the prior
@@ -202,17 +219,28 @@ join `input` for Zetl.
   a panic release. Closing Zetl, even killing it, also hands the keyboard back.
 - **Shortcuts are off:** Zetl says which setup step is missing (with a link to
   this guide) and closes if startup fails. A later disconnect marks the tray
-  as off and keeps the menu available. After unlocking/switching back or fixing
-  the service, choose **Reconnect Shortcuts**. The normal app never silently
-  falls back to raw input access. Diagnostics:
+  as off and keeps the menu available. During a confirmed screen lock or system
+  sleep, shortcuts pause and return automatically when the same desktop session
+  is awake, active, and unlocked again. The protocol-4 helper uses a bounded
+  logind sleep-delay inhibitor to release keyboard ownership before the desktop
+  freezes, then requires a fresh authenticated connection after wake. Panic
+  release, switching sessions, service failures, or an
+  unexplained disconnect still require **Reconnect Shortcuts**. The normal app
+  never silently falls back to raw input access. Diagnostics:
 
 ```bash
 systemctl status zetl-key-helper.socket zetl-key-helper.service
 journalctl -u zetl-key-helper.service -b
-bash /usr/libexec/zetl-key-helper/install-key-helper.sh --status
+bash /var/lib/zetl-key-helper/install-key-helper.sh --status
 ```
 
 If the protocol/app versions differ, install the helper from the same release.
+If the journal reports `203/EXEC` and a missing `/usr/libexec/zetl-key-helper`
+executable after an OS update, rerun the updated helper installer from your
+bundle/AppImage. It restores the helper to `/var/lib` and accepts surviving
+`/etc` assets only when they exactly match the shipped files. Customized assets
+require review rather than being overwritten. An active socket alone does not
+mean the helper service is healthy.
 The socket is accessible to local users but only the active unlocked seat0 uid
 is authorized. That uid authenticates a user, not a trusted executable; another
 process of that user can request the same narrow allowlisted Ctrl chords.
@@ -222,7 +250,7 @@ process of that user can request the same narrow allowlisted Ctrl chords.
 Quit Zetl, then run:
 
 ```bash
-sudo bash /usr/libexec/zetl-key-helper/install-key-helper.sh --rollback
+sudo bash /var/lib/zetl-key-helper/install-key-helper.sh --rollback
 # AppImage alternative: sudo ./Zetl-v<version>-linux-x86_64.AppImage --rollback-key-helper
 ```
 
@@ -240,10 +268,17 @@ This removes the program, menu entries, icons, and autostart, and leaves your
 notes. To remove the system helper as well:
 
 ```bash
-sudo bash /usr/libexec/zetl-key-helper/install-key-helper.sh --uninstall
+sudo bash /var/lib/zetl-key-helper/install-key-helper.sh --uninstall
 # AppImage alternative: sudo ./Zetl-v<version>-linux-x86_64.AppImage --uninstall-key-helper
 ```
 
 The locked helper account is retained to avoid reusing its uid. Uninstallation
 does not grant raw device access back to a desktop user. If you still have
 legacy input-group membership, follow the migration steps above.
+
+If you added the SELinux file-context rule above, remove that local rule after
+uninstalling the helper:
+
+```bash
+sudo semanage fcontext -d /var/lib/zetl-key-helper/zetl-key-helper
+```

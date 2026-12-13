@@ -1,5 +1,7 @@
 namespace ZETL;
 
+internal sealed record ZetlCapturedSlip(bool Shifted, string ProjectId, string BucketId, string SlipId);
+
 internal interface IZetlDispatcher
 {
     void Post(Action action);

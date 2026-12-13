@@ -404,12 +404,27 @@ internal static class KastnWorkbench
                     IsDeletedBucket = IsDeletedBucket(bucket),
                     IncludedCount = includedCount,
                     HiddenCount = hiddenCount,
-                    Children = new ObservableCollection<KastnTreeNode>(
-                        childNodes.Concat(bucketSlips.Select(slip => SlipNode(slip, maxSlipLabelLength))))
+                    Children = new ObservableCollection<KastnTreeNode>(OrderedChildren(bucket.Id, childNodes, bucketSlips))
                 });
             }
 
             return nodes;
+        }
+
+        IEnumerable<KastnTreeNode> OrderedChildren(string bucketId, IReadOnlyList<KastnTreeNode> children,
+            IReadOnlyList<ZetlSlipSnapshot> visibleSlips)
+        {
+            if (children.Count == 0) return visibleSlips.Select(slip => SlipNode(slip, maxSlipLabelLength));
+            var placed = children.Where(node => node.Bucket is { } bucket && ZetlGroupOrder.IsPlaced(bucket)).ToArray();
+            if (placed.Length == 0)
+                return children.Concat(visibleSlips.Select(slip => SlipNode(slip, maxSlipLabelLength)));
+
+            var byId = placed.ToDictionary(node => node.Id, StringComparer.Ordinal);
+            var visible = visibleSlips.Select(slip => slip.Id).ToHashSet(StringComparer.Ordinal);
+            return children.Where(node => !byId.ContainsKey(node.Id)).Concat(ZetlGroupOrder
+                .Interleave(index.Slips(bucketId), placed.Select(node => node.Bucket!))
+                .Where(item => item.Group is not null || item.Slip is { } slip && visible.Contains(slip.Id))
+                .Select(item => item.Group is { } group ? byId[group.Id] : SlipNode(item.Slip!, maxSlipLabelLength)));
         }
     }
 

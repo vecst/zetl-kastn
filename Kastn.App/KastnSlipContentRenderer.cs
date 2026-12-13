@@ -362,8 +362,28 @@ internal sealed class KastnSlipContentRenderer(
                         case "strike":
                             span.TextDecorations = TextDecorations.Strikethrough;
                             break;
+                        case ZetlInlineStyleKinds.Underline:
+                            span.TextDecorations = TextDecorations.Underline;
+                            break;
                     }
                     target.Add(span);
+                    break;
+                case ZetlTypographySpan typography:
+                    var typographySpan = new Span();
+                    switch (typography.Kind)
+                    {
+                        case ZetlInlineStyleKinds.FontFamily:
+                            typographySpan.FontFamily = ZetlFontFamilies.Resolve(typography.Value);
+                            break;
+                        case ZetlInlineStyleKinds.FontSize:
+                            typographySpan.FontSize = int.Parse(typography.Value, System.Globalization.CultureInfo.InvariantCulture);
+                            break;
+                        case ZetlInlineStyleKinds.TextColor when ZetlSlipTypography.TextColorRgb(typography.Value) is { } rgb:
+                            typographySpan.Foreground = new SolidColorBrush(Color.FromRgb(rgb.Red, rgb.Green, rgb.Blue));
+                            break;
+                    }
+                    AppendInlines(typographySpan.Inlines, typography.Children, links);
+                    target.Add(typographySpan);
                     break;
                 case ZetlLink link:
                     var linkSpan = new Span();

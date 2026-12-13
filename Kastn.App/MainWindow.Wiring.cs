@@ -1,6 +1,7 @@
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using ZETL;
 using ZETL.Contracts;
 
@@ -22,7 +23,13 @@ internal partial class MainWindow
         parentBucketBox.ItemsSource = parentBuckets;
         moveBucketBox.ItemsSource = moveBuckets;
         bucketRenderKindBox.ItemsSource = bucketRenderKinds;
-        fontFamilyBox.ItemsSource = FontFamilyChoices;
+        foreach (var name in ZetlFontFamilies.InstalledFamilies()
+                     .Where(name => name.Length > 0 && name == ZetlSlipTypography.NormalizeFontFamily(name))
+                     .OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase))
+        {
+            fontFamilyChoices.Add(new(name, name));
+        }
+        fontFamilyBox.ItemsSource = fontFamilyChoices;
         fontSizeBox.ItemsSource = FontSizeChoices;
         textColorBox.ItemsSource = TextColorChoices;
 
@@ -64,30 +71,23 @@ internal partial class MainWindow
         sessionFilterBox.SelectionChanged += (_, _) => RefreshSlipView();
         dateFilterBox.SelectionChanged += (_, _) => RefreshSlipView();
         typeFilterBox.SelectionChanged += (_, _) => RefreshSlipView();
-        slipEditor.TextChanged += (_, _) => OnEditorTextChanged();
-        // Save when the editor loses focus rather than on a keystroke timer, so
-        // typing is never interrupted by a mid-edit save + refresh. The user can turn
-        // this off in Settings; switching slips and explicit Save still commit edits.
-        slipEditor.LostFocus += async (_, _) =>
+        WireSlipEditor(slipEditor);
+        WireSlipEditor(centerSlipEditor);
+        // Opening a formatting menu is part of editing the current slip. Saving
+        // first can leave a ribbon command racing the save for the same revision.
+        formatToolbar.AddHandler(InputElement.LostFocusEvent, (_, _) => QueueFocusAutosave(),
+            handledEventsToo: true);
+        foreach (var picker in new[] { fontFamilyBox, fontSizeBox, textColorBox })
         {
-            if (this.settings.Current.KastnAutosave)
-            {
-                await SaveEditorAsync();
-            }
-        };
-        // Tunnel so Ctrl+Enter saves before the editor's AcceptsReturn turns it into a
-        // newline; the explicit save keeps the caret so typing can continue.
-        slipEditor.AddHandler(
-            InputElement.KeyDownEvent,
-            OnSlipEditorPreviewKeyDown,
-            RoutingStrategies.Tunnel);
-        slipEditor.KeyUp += OnSlipEditorKeyUp;
-        slipEditor.PointerReleased += OnSlipEditorPointerReleased;
-        // The editor has no undo stack of its own: every action — typing included —
-        // undoes through Kastn's single ordered history, so Ctrl+Z walks all
-        // interactions in the order they happened. Pending typing enters that
-        // history via the save flush at the start of each undo/redo.
-        slipEditor.IsUndoEnabled = false;
+            picker.DropDownClosed += (_, _) => QueueFocusAutosave();
+        }
+        foreach (var tool in new[] { paragraphToolsButton, styleToolsButton, insertToolsButton })
+        {
+            tool.Flyout!.Closed += (_, _) => QueueFocusAutosave();
+        }
+        Deactivated += (_, _) => QueueFocusAutosave();
+        AddHandler(InputElement.PointerPressedEvent, (_, args) => readerPresenter.FinishHeadingEditOnOutsidePress(args),
+            RoutingStrategies.Tunnel, handledEventsToo: true);
 
         refreshMenuItem.Click += async (_, _) => await RefreshAsync();
         journalModeMenuItem.Click += async (_, _) => await ToggleJournalModeAsync();
@@ -96,6 +96,10 @@ internal partial class MainWindow
         exitMenuItem.Click += (_, _) => Close();
         newSlipMenuItem.Click += async (_, _) => await AddSlipAsync();
         saveSlipMenuItem.Click += async (_, _) => await SaveEditorAsync();
+        editInMainViewMenuItem.Click += async (_, _) =>
+        {
+            if (SelectedSlip is { } slip) await OpenCenterEditorAsync(slip.Id);
+        };
         deleteSlipMenuItem.Click += async (_, _) => await DeleteSlipAsync();
         focusSearchMenuItem.Click += (_, _) => FocusSearch();
         focusProjectsMenuItem.Click += (_, _) => landingProjectsPanel.Focus();
@@ -110,24 +114,22 @@ internal partial class MainWindow
         viewModeListButton.Click += (_, _) => SetBoardMode(false);
         viewModeBoardButton.Click += (_, _) => SetBoardMode(true);
         boardModeMenuItem.Click += (_, _) => SetBoardMode(boardModeMenuItem.IsChecked);
-        // Alignment, bold/italic/strike, and the list markers are whole-slip render
-        // properties: a single selected slip toggles its own, a multi-slip / bucket
-        // selection applies the change to every selected slip at once (batch).
-        // Inline emphasis within the text is typed Markdown; only the code and link
-        // buttons still set style ranges over the editor selection.
+        // Bold uses a selected text range when present, with the existing
+        // whole-slip, batch, and bucket actions available without a text range.
         alignLeftButton.Click += async (_, _) => await AlignSlipsAsync("left");
         alignCenterButton.Click += async (_, _) => await AlignSlipsAsync("center");
         alignRightButton.Click += async (_, _) => await AlignSlipsAsync("right");
         fontFamilyBox.SelectionChanged += async (_, _) => await OnFontFamilyChangedAsync();
         fontSizeBox.SelectionChanged += async (_, _) => await OnFontSizeChangedAsync();
         textColorBox.SelectionChanged += async (_, _) => await OnTextColorChangedAsync();
-        boldButton.Click += async (_, _) => await ToggleSlipStyleAsync(ZetlInlineStyleKinds.Bold);
-        italicButton.Click += async (_, _) => await ToggleSlipStyleAsync(ZetlInlineStyleKinds.Italic);
-        strikeButton.Click += async (_, _) => await ToggleSlipStyleAsync(ZetlInlineStyleKinds.Strike);
+        boldButton.Click += async (_, _) => await ToggleSelectedTextAsync(ZetlInlineStyleKinds.Bold);
+        underlineButton.Click += async (_, _) => await ToggleSelectedTextAsync(ZetlInlineStyleKinds.Underline);
+        italicButton.Click += async (_, _) => await ToggleSelectedTextAsync(ZetlInlineStyleKinds.Italic);
+        strikeButton.Click += async (_, _) => await ToggleSelectedTextAsync(ZetlInlineStyleKinds.Strike);
         codeButton.Click += async (_, _) => await ToggleInlineStyleAsync(ZetlInlineStyleKinds.Code);
         linkButton.Click += async (_, _) => await SetEditorWebLinkAsync();
         wikiLinkButton.Click += async (_, _) => await InsertSlipLinkAsync();
-        ignoreBucketRenderKindCheck.IsCheckedChanged += async (_, _) => await OnIgnoreBucketRenderKindChangedAsync();
+        ignoreBucketRenderKindCheck.Click += async (_, _) => await OnIgnoreBucketRenderKindChangedAsync();
         representationToggleButton.Click += async (_, _) => await ToggleSlipRepresentationAsync();
         attachPictureButton.Click += async (_, _) => await AttachSlipPictureAsync();
         removePictureButton.Click += async (_, _) => await RemoveSlipPictureAsync();
@@ -172,6 +174,23 @@ internal partial class MainWindow
         WireCreationEditor();
         SizeChanged += (_, _) => RefreshLandingGridLayout();
         KeyDown += OnKeyDown;
+    }
+
+    private void QueueFocusAutosave()
+    {
+        Dispatcher.UIThread.Post(async () =>
+        {
+            if (lifetime.IsRetired || !settings.Current.KastnAutosave || !editorState.IsDirty
+                || fontFamilyBox.IsDropDownOpen || fontSizeBox.IsDropDownOpen || textColorBox.IsDropDownOpen
+                || paragraphToolsButton.Flyout?.IsOpen == true || styleToolsButton.Flyout?.IsOpen == true
+                || insertToolsButton.Flyout?.IsOpen == true
+                || IsActive && (slipEditor.IsFocused || centerSlipEditor.IsFocused || formatToolbar.IsKeyboardFocusWithin))
+            {
+                return;
+            }
+
+            await SaveEditorAsync();
+        }, DispatcherPriority.Background);
     }
 
     private void FocusSearch()

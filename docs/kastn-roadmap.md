@@ -170,6 +170,115 @@ shape:
 - [ ] Tighten Board Mode spacing. (The rest of the focused overhaul — column
       state, precise drops, incremental rendering, and inline card creation —
       is landed; see the Board Mode slices.)
+- [x] Group selected slips from one bucket and place a Group between its direct
+      slips. The center and tree share the selection and display the saved order.
+- [x] Make held `Ctrl+B` Board selection follow new captures as well as the
+      remembered viewed slip. Implemented and attended Mint checks passed
+      December 12. Behavior and automated coverage below.
+
+### Board opening after capture — December 12, 2026
+
+Lukas reports that held `Ctrl+B` appears always to return to the last viewed
+slip, even after newer captures. The desired behavior follows the most recent
+capture or viewing activity:
+
+- After capturing new content, open the Board on the newest captured slip,
+  with that slip visible in the list, instead of an older remembered view.
+- If several things were captured, select the last capture.
+- If nothing new was captured since viewing, return to the previously viewed
+  slip/location. Viewing a different slip becomes the location to return to
+  until a newer capture supersedes it.
+- In particular, switching projects and capturing into the destination project
+  should let held `Ctrl+B` show the new captures there, rather than restoring
+  an older viewed slip from before that capture activity.
+
+Implemented December 12 using successful capture notifications and per-lane,
+session-only viewing history. Capture order is independent of wall-clock
+timestamps. Background captures preserve an open draft until the next explicit
+Board opening; selecting or returning to a Board counts as viewing. The target
+slip is scrolled into view, including when it moved within its project.
+
+Automated coverage includes Main/Shift isolation, redirected project/bucket
+captures without changing activation, text/image capture, cancelled saves,
+deleted targets, background editing, moved slips, and returning to an older
+view. This concerns Zetl's held-shortcut Board, distinct from Kastn's separate
+Board Mode UI. Lukas confirmed all three attended Mint checks: reopening an
+older viewed slip, selecting the newest of two captures, and returning to an
+older slip after deliberately viewing it without another capture.
+
+### Grouping feedback — December 11, 2026
+
+Lukas reported that groups feel awkward: after highlighting several items and
+pressing **Group**, those selected items were not grouped. Investigate the
+command's selection handling; the expected action is to group the highlighted
+items together, preserving their relative order. This is an attended report,
+not yet a reproduced or diagnosed defect.
+
+Lukas also could not build a layout with ordinary slips before and after a
+nested group of slips inside the same bucket. Desired example:
+
+```text
+Bucket
+  Slip
+  Slip
+  Slip
+  Group
+    Slip
+    Slip
+  Slip
+```
+
+A container holding slips should be placeable between any two ordinary slips,
+rather than forcing all child containers to one side of the bucket's slips.
+Implemented for Group buckets. Select slips from one bucket in the center or
+tree and click **Group**. The selected slips move in their original order and
+the new group takes the first selected slip's place. Drag the group's tree row
+above or below a slip in its parent bucket to change that position. A group
+whose anchor slip is filtered out stays at the same gap in document order.
+
+### Kastn UI/UX overhaul: top ribbon — December 12, 2026
+
+Lukas feels Kastn is the part of the product most in need of a UI/UX overhaul.
+His proposed direction is a ribbon editor/tool area across the top of the
+window, freeing space on the right for the slip editor and providing more room
+for additional and different tools. Lukas clarified that it should resemble
+Word/LibreOffice, with all text editing tools across the top. The slip editor
+stays on the right, with less clutter and more room for its content.
+
+December 13 clarification: move File/Edit/View/Help into a far-right hamburger
+menu and reuse the existing top area for a compact icon ribbon (estimated
+nearly 50 pixels). The supplied annotated screenshot shows removal of the
+outer workspace frame/inset to reclaim space. Use a single compact toolbar
+row with menus: the pasted LibreOffice Writer toolbar is a placement reference,
+not a request for two rows or its entire tool inventory. Ribbon formatting
+targets the last text selection in either the center or right-hand editor,
+preserving the selection and target when a toolbar tool or menu is used.
+Text formatting should work on selected words inside a slip, including bold
+and underline, with formatting shown directly instead of Markdown syntax.
+This requires investigating the editing model as well as moving controls.
+The ribbon font picker should list installed system/user fonts rather than
+the fixed eight-family catalog, while retaining Default font and preserving
+authored names when a project moves to a computer without that family.
+Check PDF font resolution alongside this: its current family catalog is
+limited even though on-screen rendering can resolve installed fonts.
+
+Goals to preserve when discussing the design:
+
+- Give the slip editor more usable space by moving all text editing controls
+  out of the right-hand area and into the top ribbon.
+- Make room for a growing set of tools without crowding the editing surface.
+- Consider this alongside the selection/grouping and mixed slip/group layout
+  feedback above as part of Kastn's broader interaction design.
+
+The ribbon's exact organization, placement of non-text tools, and which details
+stay beside the editor are open design choices. This records the layout
+direction for discussion; it does not change the agreed working order or request
+implementation yet. The current workbench documentation still describes the
+existing interface.
+
+The [layout discussion brief](kastn-layout-discussion.md) inventories the current
+panes/tools, suggests a starting ribbon/editor arrangement, and lists the open
+design choices. It is preparation for discussion, not an approved redesign.
 
 ## Priority 1: Reliability And Release
 
@@ -286,6 +395,11 @@ leverage.
       slips, undo, and custom destination choices when planning a migration.
       Deferred at the user's request; see
       [the JSON findings and follow-up decisions](review-bucket-placement-notes.md).
+- [ ] Investigate the image Replay failure reported during Mint testing and
+      improve its error wording, retaining mixed text/image Replay support.
+      Notes only for now; the optional setting to skip a failed image for the
+      current Replay session and continue to text remains a discussion item.
+      See [the report and proposed behavior](replay-image-failure-notes.md).
 - [x] Decode valid clipboard `data:image/...;base64,...` payloads into normalized
       image slips under the same MIME, dimension, and size validation used for
       clipboard and HTTP images; malformed or unsupported data URIs stay text.

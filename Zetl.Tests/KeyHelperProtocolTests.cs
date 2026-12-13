@@ -20,7 +20,8 @@ public sealed class KeyHelperProtocolTests
             Event(KeyHelperMessageKind.Tap, 3, 'V', flags: 5), Event(KeyHelperMessageKind.Hold, 4, 'X'),
             Event(KeyHelperMessageKind.ComboEnded, 5, 'X', flags: 3, extra: 500), new(KeyHelperMessageKind.Result, 6, 1),
             new(KeyHelperMessageKind.SetTiming, 7, 400, 33),
-            Event(KeyHelperMessageKind.HoldCounterStopped, 8, 'V')
+            Event(KeyHelperMessageKind.HoldCounterStopped, 8, 'V'),
+            new(KeyHelperMessageKind.SessionLocked), new(KeyHelperMessageKind.SessionSleeping)
         ];
         foreach (var message in messages)
         {
@@ -32,6 +33,24 @@ public sealed class KeyHelperProtocolTests
             Assert.Equal(message, decoded);
             Assert.NotEqual(KeyHelperProtocol.IsClientMessage(message), KeyHelperProtocol.IsServerMessage(message));
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PauseNoticeIsServerOnlyHasNoPayloadAndRequiresTheNewProtocolVersion(bool sleeping)
+    {
+        var notice = new KeyHelperMessage(sleeping ? KeyHelperMessageKind.SessionSleeping : KeyHelperMessageKind.SessionLocked);
+        Assert.True(KeyHelperProtocol.IsServerMessage(notice));
+        Assert.False(KeyHelperProtocol.IsClientMessage(notice));
+        foreach (var invalid in new[] { notice with { Id = 1 }, notice with { Value = 1 },
+            notice with { Extra = 1 }, notice with { Flags = 1 }, notice with { GestureId = 1 },
+            notice with { ContextId = 1 }, notice with { Timestamp = 1 } })
+            Assert.False(KeyHelperProtocol.IsServerMessage(invalid));
+        var packet = new byte[KeyHelperProtocol.PacketSize];
+        KeyHelperProtocol.Write(packet, notice);
+        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(4), 2);
+        Assert.False(KeyHelperProtocol.TryRead(packet, out _));
     }
 
     [Theory]

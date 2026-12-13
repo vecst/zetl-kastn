@@ -138,7 +138,8 @@ internal static class ZetlProjectSnapshotMapper
             HeadingAlign = bucket.HeadingAlign,
             HeadingBold = bucket.HeadingBold,
             HeadingLevel = bucket.HeadingLevel,
-            RenderKind = bucket.RenderKind
+            RenderKind = bucket.RenderKind,
+            GroupPlacement = bucket.GroupPlacement
         };
     }
 

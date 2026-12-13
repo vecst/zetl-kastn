@@ -119,7 +119,12 @@ public sealed record ZetlBucketSnapshot
     // Kastn-only: how Kastn renders this bucket's contents — "" (normal section),
     // "group" (boxed container), "table", or "latex". Zetl ignores it.
     public string RenderKind { get; init; } = "";
+    public ZetlGroupPlacement? GroupPlacement { get; init; }
 }
+
+// A group occupies the gap before a direct slip in its parent. A null anchor
+// places it at the end. An absent placement keeps legacy bucket ordering.
+public sealed record ZetlGroupPlacement(string? BeforeSlipId);
 
 public sealed record ZetlBucketSettings
 {
@@ -196,11 +201,16 @@ public sealed record ZetlInlineStyleRange
     public string? Href { get; init; }
     public string? TargetSlipId { get; init; }
     public string? CachedTitle { get; init; }
+    public string? Value { get; init; }
 }
 
 public static class ZetlInlineStyleKinds
 {
     public const string Bold = "bold";
+    public const string Underline = "underline";
+    public const string FontFamily = "fontFamily";
+    public const string FontSize = "fontSize";
+    public const string TextColor = "textColor";
     public const string Italic = "italic";
     public const string Strike = "strike";
     public const string Code = "code";
@@ -211,6 +221,10 @@ public static class ZetlInlineStyleKinds
         kind?.Trim().ToLowerInvariant() switch
         {
             Bold => Bold,
+            Underline => Underline,
+            "fontfamily" => FontFamily,
+            "fontsize" => FontSize,
+            "textcolor" => TextColor,
             Italic => Italic,
             Strike or "strikethrough" => Strike,
             Code or "inlinecode" or "inline-code" => Code,
@@ -218,6 +232,8 @@ public static class ZetlInlineStyleKinds
             "wiki" or "wikilink" or "wiki-link" => WikiLink,
             _ => ""
         };
+
+    public static bool IsTypography(string kind) => kind is FontFamily or FontSize or TextColor;
 }
 
 public sealed record ZetlPictureSnapshot

@@ -10,6 +10,49 @@ namespace ZETL.Tests;
 public sealed class ZetlHelperGestureSourceTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AuthenticatedPauseNoticeCancelsActiveGesturesAndAllowsRecovery(bool sleeping)
+    {
+        using var fixture = new Fixture();
+        fixture.Press('B');
+        fixture.Transport.Pump();
+        fixture.Transport.Deliver(new(sleeping ? KeyHelperMessageKind.SessionSleeping : KeyHelperMessageKind.SessionLocked));
+        Assert.Equal(!sleeping, fixture.Source.ResumeAfterUnlock);
+        Assert.Equal(sleeping, fixture.Source.ResumeAfterSleep);
+        Assert.True(fixture.Transport.Disposed);
+        Assert.Contains(sleeping ? "sleeps" : "locked", fixture.Source.SetupProblem);
+        Assert.Empty(fixture.HoldIds);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MalformedPauseNoticeCannotAuthorizeAutomaticRecovery(bool sleeping)
+    {
+        using var fixture = new Fixture();
+        fixture.Transport.Deliver(new(sleeping ? KeyHelperMessageKind.SessionSleeping : KeyHelperMessageKind.SessionLocked, Value: 1));
+        Assert.True(fixture.Transport.Disposed);
+        Assert.False(fixture.Source.ResumeAfterUnlock);
+        Assert.False(fixture.Source.ResumeAfterSleep);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PauseNoticeBeforeTheHandshakeCompletesCannotAuthorizeRecovery(bool sleeping)
+    {
+        var transport = new Loopback { LockOnHello = !sleeping, SleepOnHello = sleeping };
+        using var source = new ZetlHelperGestureSource(transport,
+            KeyHelperGestureEngine.CreateConfiguration(100, 33), _ => { });
+        source.SetContextProvider(() => new(new(1), 0));
+        Assert.False(source.Start(EmptyCallbacks()));
+        Assert.False(source.ResumeAfterUnlock);
+        Assert.False(source.ResumeAfterSleep);
+        Assert.True(transport.Disposed);
+    }
+
+    [Theory]
     [InlineData(300)]
     [InlineData(1024)]
     public void TimingStillReceivesGesturesAfterContextHistoryRollsOver(int refreshes)
@@ -406,7 +449,7 @@ public sealed class ZetlHelperGestureSourceTests
         public ConcurrentQueue<(int, bool)> Injections { get; } = new();
         public KeyHelperGestureEngine? Engine;
         public KeyHelperMessage LatestContext;
-        public bool InjectionAccepted = true, DeferInjection, Disposed, FreezeContext;
+        public bool InjectionAccepted = true, DeferInjection, Disposed, FreezeContext, LockOnHello, SleepOnHello;
         public bool Start(Action<KeyHelperMessage> receiver, Action disconnected) { received = receiver; return true; }
         public bool TrySend(KeyHelperMessage message)
         {
@@ -421,7 +464,8 @@ public sealed class ZetlHelperGestureSourceTests
                     Engine = new(message.Value, message.Extra,
                         (key, shift) => { Injections.Enqueue((key, shift)); return true; },
                         gesture => { Events.Enqueue(gesture); return true; }, () => { });
-                    received(new(KeyHelperMessageKind.Ready, message.Id));
+                    received(LockOnHello ? new(KeyHelperMessageKind.SessionLocked)
+                        : SleepOnHello ? new(KeyHelperMessageKind.SessionSleeping) : new(KeyHelperMessageKind.Ready, message.Id));
                     return true;
                 case KeyHelperMessageKind.SetContext:
                     if (!FreezeContext) { LatestContext = message; Engine!.SetContext(message); }

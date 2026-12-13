@@ -16,9 +16,12 @@ internal static class KastnInlineStyleEditing
             return ZetlInlineStyles.Normalize(trimmed, styles);
         }
 
-        return ZetlInlineStyles.Normalize(
-            trimmed,
-            styles.Select(style => style with { Start = style.Start - leadingTrim }).ToList());
+        var normalized = ZetlInlineStyles.Normalize(text, styles);
+        return ZetlInlineStyles.Normalize(trimmed, normalized.Select(style =>
+        {
+            var start = Math.Max(style.Start, leadingTrim);
+            return style with { Start = start - leadingTrim, Length = style.Start + style.Length - start };
+        }));
     }
 
 
@@ -43,10 +46,7 @@ internal static class KastnInlineStyleEditing
             return normalized;
         }
 
-        var hasCoveringRange = normalized.Any(range =>
-            string.Equals(range.Kind, kind, StringComparison.Ordinal)
-            && range.Start <= selectionStart
-            && range.Start + range.Length >= selectionEnd);
+        var hasCoveringRange = CoversTextStyle(normalized, kind, selectionStart, selectionEnd);
         if (!hasCoveringRange
             && kind == ZetlInlineStyleKinds.Code
             && normalized.Any(range =>
@@ -105,6 +105,18 @@ internal static class KastnInlineStyleEditing
         }
 
         return (firstText, lastTextExclusive - firstText);
+    }
+
+    public static IReadOnlyList<ZetlInlineStyleRange> SetTypography(
+        string text, IReadOnlyList<ZetlInlineStyleRange> styles, int start, int length, string kind, string? value)
+    {
+        var end = start + length;
+        var updated = styles.SelectMany(range => range.Kind == kind
+                && Overlaps(range.Start, range.Start + range.Length, start, end)
+            ? Subtract(range, start, end) : [range]).ToList();
+        if (ZetlSlipTypography.NormalizeInlineValue(kind, value) is { } valid)
+            updated.Add(new() { Start = start, Length = length, Kind = kind, Value = valid });
+        return ZetlInlineStyles.Normalize(text, updated);
     }
 
     public static IReadOnlyList<ZetlInlineStyleRange> SetWebLink(
@@ -260,9 +272,24 @@ internal static class KastnInlineStyleEditing
         var textLength = (text ?? "").Length;
         var selectionStart = Math.Clamp(start, 0, textLength);
         var selectionEnd = Math.Clamp(start + Math.Max(0, length), selectionStart, textLength);
-        return ZetlInlineStyles.Normalize(text, inlineStyles).Any(range =>
-            string.Equals(range.Kind, kind, StringComparison.Ordinal)
-            && CoversSelection(range, selectionStart, selectionEnd));
+        var normalized = ZetlInlineStyles.Normalize(text, inlineStyles);
+        if (selectionEnd > selectionStart && kind is ZetlInlineStyleKinds.Bold or ZetlInlineStyleKinds.Underline)
+            return CoversTextStyle(normalized, kind, selectionStart, selectionEnd);
+        return normalized.Any(range => range.Kind == kind && CoversSelection(range, selectionStart, selectionEnd));
+    }
+
+    private static bool CoversTextStyle(
+        IReadOnlyList<ZetlInlineStyleRange> ordered, string kind, int start, int end)
+    {
+        var coveredUntil = start;
+        foreach (var range in ordered)
+        {
+            if (range.Start > coveredUntil) break;
+            if (range.Kind != kind) continue;
+            coveredUntil = Math.Max(coveredUntil, range.Start + range.Length);
+            if (coveredUntil >= end) return true;
+        }
+        return false;
     }
 
     public static ZetlInlineStyleRange? CoveringRangeAtSelection(

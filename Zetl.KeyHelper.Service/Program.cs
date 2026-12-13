@@ -21,6 +21,7 @@ try
     using var hangup = PosixSignalRegistration.Create(PosixSignal.SIGHUP, context => { context.Cancel = true; shutdown.Cancel(); });
     var monitor = new KeyHelperSeatMonitor(() => LinuxKeyHelperIdentity.ReadSeat("seat0"));
     var monitoring = Task.Run(() => monitor.RunAsync(shutdown.Token));
+    Task? sleepMonitoring = null;
     try
     {
         // Socket activation can queue the first client before our worker ran.
@@ -30,9 +31,18 @@ try
             () => new LinuxServiceKeyboard(new LinuxKeyboardBackend(Console.Error.WriteLine,
                 allowInjectedInputForTesting: false, acceptDevicePath: LinuxKeyHelperDeviceSeat.Allows,
                 handleProcessSignals: false)), Console.Error.WriteLine);
+        var sleep = new KeyHelperSleepInhibitor(() => monitor.Current,
+            () => service.ConnectionCompletion, LinuxKeyHelperSleepInhibitor.Acquire, Console.Error.WriteLine);
+        sleepMonitoring = Task.Run(() => sleep.RunAsync(shutdown.Token));
+        await sleep.InitialAttempt.WaitAsync(TimeSpan.FromSeconds(1), shutdown.Token);
         await service.RunAsync(listener, shutdown.Token);
     }
-    finally { shutdown.Cancel(); await monitoring; }
+    finally
+    {
+        shutdown.Cancel();
+        await monitoring;
+        if (sleepMonitoring is not null) await sleepMonitoring;
+    }
     return 0;
 }
 catch (Exception ex)

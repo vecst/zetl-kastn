@@ -25,6 +25,8 @@ internal sealed class ZetlHelperGestureSource(
     private bool started, ready, closed;
     private bool acceptedHello;
     public string? SetupProblem { get; private set; }
+    public bool ResumeAfterUnlock { get; private set; }
+    public bool ResumeAfterSleep { get; private set; }
     public bool CanRetryStartup => callbacks is not null && !Volatile.Read(ref acceptedHello) && transport.SetupProblem is null;
 
     public void SetContextProvider(Func<ZetlHelperPolicy> provider) => capturePolicy = provider;
@@ -47,8 +49,26 @@ internal sealed class ZetlHelperGestureSource(
             }
             callbacks = handlers;
         }
+        ZetlHelperPolicy? initialPolicy = null;
+        long initialStamp = 0;
         try
         {
+            // X11 foreground/clipboard queries can block while the desktop
+            // resumes. Do not start the helper's handshake deadline until a
+            // fresh context is available; discard any slow/stale sample.
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                initialStamp = Stopwatch.GetTimestamp();
+                var sample = capturePolicy!();
+                if (Stopwatch.GetElapsedTime(initialStamp) < TimeSpan.FromMilliseconds(500))
+                { initialPolicy = sample; break; }
+            }
+            if (initialPolicy is null)
+            {
+                SetupProblem = "The desktop context is not ready. Reconnect shortcuts when the desktop responds.";
+                Disconnect(); return false;
+            }
+            lock (gate) { if (closed) return false; }
             if (!transport.Start(Receive, Disconnect))
             {
                 SetupProblem = transport.SetupProblem ?? "Cannot connect to the trusted Linux key helper. Install the matching system helper, then reconnect shortcuts.";
@@ -59,7 +79,12 @@ internal sealed class ZetlHelperGestureSource(
         if (!Command(new(KeyHelperMessageKind.Hello, Value: holdDelay, Extra: repeatDelay)).GetAwaiter().GetResult())
         { Disconnect(); return false; }
         lock (gate) { if (closed) return false; Volatile.Write(ref acceptedHello, true); ready = true; }
-        RefreshContext();
+        lock (gate)
+        {
+            if (Stopwatch.GetElapsedTime(initialStamp) >= TimeSpan.FromMilliseconds(500))
+            { Disconnect(); return false; }
+            SendContext(initialPolicy, initialStamp);
+        }
         lock (gate)
         {
             if (closed) return false;
@@ -75,20 +100,25 @@ internal sealed class ZetlHelperGestureSource(
             if (!ready || closed || capturePolicy is null) return;
             try
             {
-                var policy = capturePolicy();
                 var stamp = Stopwatch.GetTimestamp();
-                if (++nextSample == 0) { Disconnect(); return; }
-                samples.Add(nextSample, new(policy, stamp));
-                // Dictionary enumeration reuses removed slots; track insertion
-                // order explicitly so eviction cannot discard the newest sample.
-                sampleOrder.Enqueue(nextSample);
-                if (sampleOrder.Count > 256) samples.Remove(sampleOrder.Dequeue());
-                var message = new KeyHelperMessage(KeyHelperMessageKind.SetContext, Value: policy.PasteLanes,
-                    Extra: 250, Flags: policy.Measuring ? 8u : 0, ContextId: nextSample, Timestamp: stamp);
-                _ = Control(message);
+                var policy = capturePolicy();
+                if (Stopwatch.GetElapsedTime(stamp) >= TimeSpan.FromMilliseconds(500))
+                { Disconnect(); return; }
+                SendContext(policy, stamp);
             }
             catch (Exception ex) { log($"Key helper context failed: {ex.GetType().Name}."); Disconnect(); }
         }
+    }
+
+    // gate is held; callers have checked that this is a fresh desktop sample.
+    private void SendContext(ZetlHelperPolicy policy, long stamp)
+    {
+        if (++nextSample == 0) { Disconnect(); return; }
+        samples.Add(nextSample, new(policy, stamp));
+        sampleOrder.Enqueue(nextSample);
+        if (sampleOrder.Count > 256) samples.Remove(sampleOrder.Dequeue());
+        _ = Control(new(KeyHelperMessageKind.SetContext, Value: policy.PasteLanes,
+            Extra: 250, Flags: policy.Measuring ? 8u : 0, ContextId: nextSample, Timestamp: stamp));
     }
 
     public void UpdateTiming(int hold, int repeat)
@@ -138,6 +168,19 @@ internal sealed class ZetlHelperGestureSource(
         {
             if (closed) return;
             if (!KeyHelperProtocol.IsServerMessage(message)) { Disconnect(); return; }
+            if (message.Kind is KeyHelperMessageKind.SessionLocked or KeyHelperMessageKind.SessionSleeping)
+            {
+                if (ready)
+                {
+                    ResumeAfterSleep = message.Kind == KeyHelperMessageKind.SessionSleeping;
+                    ResumeAfterUnlock = !ResumeAfterSleep;
+                    SetupProblem = ResumeAfterSleep
+                        ? "Shortcuts are paused while the computer sleeps."
+                        : "Shortcuts are paused while the desktop is locked.";
+                }
+                Disconnect();
+                return;
+            }
             if (message.Kind is KeyHelperMessageKind.Ready or KeyHelperMessageKind.Result)
             {
                 if (replies.TryGetValue(message.Id, out var pending))

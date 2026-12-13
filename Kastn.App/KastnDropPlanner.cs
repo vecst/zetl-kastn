@@ -1,8 +1,9 @@
+using ZETL;
 using ZETL.Contracts;
 
 namespace KASTN;
 
-internal enum KastnDropAction { SlipMove, BucketReparent, BucketReorder }
+internal enum KastnDropAction { SlipMove, BucketReparent, BucketReorder, GroupPlace }
 internal enum KastnDropTargetKind { Empty, Bucket, Slip, BoardSlot }
 internal sealed record KastnDropPosition(KastnDropTargetKind Kind, string? TargetId = null,
     KastnDropEdge Edge = KastnDropEdge.None, string? BeforeSlipId = null, string? MarkerId = null);
@@ -67,6 +68,21 @@ internal static class KastnDropPlanner
         }
 
         if (index.Bucket(sourceId) is not { } moving || !IsActive(index, moving.Id)) return null;
+        if (position.Kind == KastnDropTargetKind.Slip && index.Slip(position.TargetId) is { } neighbour
+            && moving.ParentBucketId == neighbour.BucketId && moving.RenderKind == ZetlBucketRenderKinds.Group)
+        {
+            var before = position.Edge == KastnDropEdge.After
+                ? index.Slips(neighbour.BucketId).SkipWhile(slip => slip.Id != neighbour.Id).Skip(1).FirstOrDefault()?.Id
+                : neighbour.Id;
+            var placement = new ZetlGroupPlacement(before);
+            var plan = new KastnDropPlan(index.Project.Id, KastnDropAction.GroupPlace, moving.Id)
+            {
+                NewParentBucketId = moving.ParentBucketId, BeforeSlipId = before,
+                MarkerId = position.MarkerId ?? neighbour.Id,
+                MarkerEdge = position.Edge == KastnDropEdge.After ? KastnDropEdge.After : KastnDropEdge.Before
+            };
+            return moving.GroupPlacement != placement && IsValid(index, plan) ? plan : null;
+        }
         string? parent;
         string? anchor = null;
         var action = KastnDropAction.BucketReorder;
@@ -114,6 +130,10 @@ internal static class KastnDropPlanner
                     && index.Slip(plan.BeforeSlipId)?.BucketId == plan.DestinationBucketId);
         }
         if (!IsActive(index, plan.SourceId) || !CanParent(index, plan.SourceId, plan.NewParentBucketId)) return false;
+        if (plan.Action == KastnDropAction.GroupPlace)
+            return index.Bucket(plan.SourceId) is { RenderKind: ZetlBucketRenderKinds.Group } group
+                && plan.NewParentBucketId is not null && group.ParentBucketId == plan.NewParentBucketId
+                && (plan.BeforeSlipId is null || index.Slip(plan.BeforeSlipId)?.BucketId == plan.NewParentBucketId);
         return plan.BeforeBucketId is null || plan.BeforeBucketId != plan.SourceId
             && IsActive(index, plan.BeforeBucketId)
             && index.Bucket(plan.BeforeBucketId)?.ParentBucketId == plan.NewParentBucketId;

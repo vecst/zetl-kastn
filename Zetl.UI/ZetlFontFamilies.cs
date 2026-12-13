@@ -62,7 +62,7 @@ internal static class ZetlFontFamilies
         return families;
     }
 
-    private static IReadOnlySet<string> InstalledFamilies()
+    internal static IReadOnlySet<string> InstalledFamilies()
     {
         if (installed is { } cached) return cached;
         try

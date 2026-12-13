@@ -229,7 +229,9 @@ internal static class KastnUndoPlanner
         var steps = new List<KastnInverseStep>();
 
         var reparented = !string.Equals(op.From.ParentBucketId, target.ParentBucketId, StringComparison.Ordinal);
+        var placementChanged = op.From.GroupPlacement != target.GroupPlacement;
         if (reparented
+            || placementChanged
             || !string.Equals(op.From.Name, target.Name, StringComparison.Ordinal)
             || op.From.Settings != target.Settings
             || !string.Equals(op.From.RenderKind, target.RenderKind, StringComparison.Ordinal))
@@ -241,7 +243,9 @@ internal static class KastnUndoPlanner
                     Name = target.Name,
                     ParentBucketId = target.ParentBucketId,
                     Settings = target.Settings,
-                    RenderKind = target.RenderKind
+                    RenderKind = target.RenderKind,
+                    SetGroupPlacement = placementChanged,
+                    GroupPlacement = target.GroupPlacement
                 },
                 bestEffort: false));
         }

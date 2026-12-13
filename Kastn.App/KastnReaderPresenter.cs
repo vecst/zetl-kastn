@@ -1,10 +1,12 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.LogicalTree;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using ZETL;
 using ZETL.Contracts;
 
@@ -13,7 +15,11 @@ namespace KASTN;
 internal sealed record KastnReaderAppearance(IBrush? BorderBrush, IBrush? AccentBrush, IBrush? SurfaceBrush);
 internal sealed record KastnReaderRenderInputs(KastnProjectIndex Index, IReadOnlyList<ZetlSlipSnapshot> Slips,
     ZetlViewDocument View, KastnViewRenderKey Key, bool DeletedOnly,
-    KastnSlipContentRenderer ContentRenderer, KastnReaderAppearance Appearance, Action<string> SelectSlip);
+    KastnSlipContentRenderer ContentRenderer, KastnReaderAppearance Appearance, Action<string> SelectSlip,
+    Action<string>? EditSlip = null, Action<string, KeyModifiers>? SelectFromReader = null,
+    Func<ZetlBucketSnapshot, bool>? CanRenameBucket = null,
+    Func<ZetlBucketSnapshot, string, Task<bool>>? RenameBucket = null,
+    Func<string, Task<bool>>? SelectBucket = null);
 
 // Owns the reader's live controls and reconciliation. The shared picture cache
 // owns bitmaps; each load captures a project and may assign only to its live block.
@@ -31,8 +37,13 @@ internal sealed class KastnReaderPresenter(StackPanel panel, ScrollViewer scroll
         public KastnPictureCache.DecodedLease? PictureLease { get; set; }
         public CancellationTokenSource? PictureCancellation { get; set; }
     }
+    private sealed record HeadingEdit(string Key, ZetlBucketSnapshot Bucket, TextBox Editor,
+        Func<ZetlBucketSnapshot, string, Task<bool>> Rename)
+    {
+        public Task<bool>? SaveTask { get; set; }
+    }
     private readonly Dictionary<string, ReaderBlock> slipCache = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, (TextBlock Heading, string RenderKey)> headingCache = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (TextBlock Heading, string RenderKey, ZetlBucketSnapshot? Bucket)> headingCache = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (Border Box, StackPanel Content)> groupCache = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Border> blocks = new(StringComparer.Ordinal);
     private readonly Dictionary<string, KastnViewportItems> viewportGroups = new(StringComparer.Ordinal);
@@ -48,17 +59,24 @@ internal sealed class KastnReaderPresenter(StackPanel panel, ScrollViewer scroll
     private bool usesViewport;
     private bool viewportStructureChanged;
     public IReadOnlyDictionary<string, Border> Blocks => blocks;
+    public IReadOnlyList<string> SlipOrder { get; private set; } = [];
     private KastnViewRenderKey? renderKey;
     private string? projectId;
     private string? highlightedSlipId;
+    private IReadOnlySet<string> highlightedSlips = new HashSet<string>();
     private bool deletedOnly;
     private bool active;
     private bool disposed;
     private long selectionVersion;
     private bool revealingViewport;
+    private Border? editorHost;
+    private Control? editorHostContent;
+    private HeadingEdit? headingEdit;
+    private string? highlightedBucketId;
     private KastnReaderAppearance appearance = new(null, null, null);
 
-    public void Render(KastnReaderRenderInputs inputs, string? selectedSlipId, bool force = false)
+    public void Render(KastnReaderRenderInputs inputs, string? selectedSlipId, bool force = false,
+        IReadOnlyList<string>? selectedSlipIds = null, string? selectedBucketId = null)
     {
         if (disposed) return;
         var sameProject = projectId == inputs.Index.Project.Id;
@@ -66,6 +84,7 @@ internal sealed class KastnReaderPresenter(StackPanel panel, ScrollViewer scroll
         projectId = inputs.Index.Project.Id;
         active = true;
         appearance = inputs.Appearance;
+        UpdateBucketSelection(selectedBucketId);
         var savedOffset = scroll.Offset;
         var anchor = sameProject && usesViewport ? CaptureViewportAnchor() : null;
         var rebuilt = force || renderKey != inputs.Key || deletedOnly != inputs.DeletedOnly;
@@ -75,7 +94,7 @@ internal sealed class KastnReaderPresenter(StackPanel panel, ScrollViewer scroll
             renderKey = inputs.Key;
             deletedOnly = inputs.DeletedOnly;
         }
-        UpdateSelection(selectedSlipId, scrollIntoView: !rebuilt);
+        UpdateSelection(selectedSlipId, scrollIntoView: !rebuilt, selectedSlipIds);
         if (rebuilt && sameProject)
         {
             RestoreScroll(savedOffset);
@@ -86,6 +105,8 @@ internal sealed class KastnReaderPresenter(StackPanel panel, ScrollViewer scroll
 
     public void Suspend()
     {
+        RemoveInlineEditor();
+        EndHeadingEdit();
         active = false;
         selectionVersion++;
     }
@@ -96,6 +117,9 @@ internal sealed class KastnReaderPresenter(StackPanel panel, ScrollViewer scroll
         renderKey = null;
         projectId = null;
         highlightedSlipId = null;
+        highlightedBucketId = null;
+        highlightedSlips = new HashSet<string>();
+        SlipOrder = [];
         ClearViewport();
         usesViewport = false;
         viewportStructureChanged = false;
@@ -121,6 +145,7 @@ internal sealed class KastnReaderPresenter(StackPanel panel, ScrollViewer scroll
         var visible = inputs.Slips;
         blocks.Clear();
         var groups = ZetlViewRenderer.BuildGroups(project, visible, inputs.View);
+        SlipOrder = groups.SelectMany(group => group.Slips).Select(slip => slip.Id).ToArray();
         var useSections = groups.Count >= SectionViewportThreshold;
         var useViewport = useSections || groups.Sum(group => group.Slips.Count) >= ViewportThreshold
             || groups.Sum(group => group.Slips.Count(slip => slip.Type == ZetlSlipType.Picture)) >= PictureViewportThreshold;
@@ -135,6 +160,7 @@ internal sealed class KastnReaderPresenter(StackPanel panel, ScrollViewer scroll
         }
         if (groups.Count == 0)
         {
+            EndHeadingEdit();
             ReleaseCachedBlocks();
             headingCache.Clear();
             groupCache.Clear();
@@ -164,8 +190,11 @@ internal sealed class KastnReaderPresenter(StackPanel panel, ScrollViewer scroll
         {
             // A container bucket ("group") wraps its heading and slips in a bordered box;
             // otherwise they go straight into the document.
-            var isGroup = group.RenderKind == ZetlBucketRenderKinds.Group;
-            var groupKey = group.HeaderBucket?.Id ?? $"heading:{group.Heading}";
+            var isGroup = group.RenderKind == ZetlBucketRenderKinds.Group && !group.IsContinuation;
+            var groupKey = group.ContinuationAfterGroupId is { } after
+                ? $"continuation:{group.HeaderBucket?.Id}:{after}"
+                : group.HeaderBucket?.Id ?? $"heading:{group.Heading}";
+            if (group.SectionIndex is { } sectionIndex) groupKey = $"section:{sectionIndex}:{groupKey}";
             renderedGroupKeys.Add(groupKey);
 
             // A few notes fit in one section unit. Avoid nested height estimates
@@ -194,14 +223,14 @@ internal sealed class KastnReaderPresenter(StackPanel panel, ScrollViewer scroll
                         || cached.Content?.MatchesLinks(inputs.Index) == false)
                     {
                         var previous = cached;
-                        cached = BuildSlipBlock(slip, depth, marker, contentRenderer, renderKey, inputs.SelectSlip, checkable);
+                        cached = BuildSlipBlock(slip, depth, marker, contentRenderer, renderKey, inputs, checkable);
                         if (previous is not null) ReleasePicture(previous);
                         slipCache[slip.Id] = cached;
                         if (cached.Image is not null && cached.PictureLease is null)
                             cached.PictureLoad = LoadPictureAsync(project.Id, slip, cached);
                     }
                     blocks[slip.Id] = cached.Block;
-                    ApplyHighlight(cached.Block, highlightedSlipId == slip.Id);
+                    ApplyHighlight(cached.Block, highlightedSlips.Contains(slip.Id));
                     return cached.Block;
                 }
                 renderedSlipIds.Add(slip.Id);
@@ -238,12 +267,48 @@ internal sealed class KastnReaderPresenter(StackPanel panel, ScrollViewer scroll
                         },
                         TextWrapping = TextWrapping.Wrap,
                         Margin = new Avalonia.Thickness(isGroup ? 0 : group.Depth * 14, isGroup ? 0 : 8, 0, 2)
-                    }, headingKey);
-                    headingCache[groupKey] = heading;
+                    }, headingKey, group.HeaderBucket);
+                    if (group.HeaderBucket is not null && inputs.SelectBucket is { } selectBucket)
+                    {
+                        var headingControl = heading.Heading;
+                        headingControl.Background = Brushes.Transparent;
+                        headingControl.Cursor = new Cursor(StandardCursorType.Hand);
+                        ToolTip.SetTip(headingControl, "Double-click to edit the bucket name");
+                        bool IsLiveHeading(out ZetlBucketSnapshot bucket)
+                        {
+                            if (active && headingCache.TryGetValue(groupKey, out var live)
+                                && ReferenceEquals(live.Heading, headingControl) && live.Bucket is { } current)
+                            {
+                                bucket = current;
+                                return true;
+                            }
+                            bucket = null!;
+                            return false;
+                        }
+                        headingControl.PointerPressed += async (_, args) =>
+                        {
+                            var pointer = args.GetCurrentPoint(headingControl).Properties;
+                            if (args.Handled || pointer.IsRightButtonPressed || pointer.IsMiddleButtonPressed
+                                || !IsLiveHeading(out var bucket)) return;
+                            await selectBucket(bucket.Id);
+                        };
+                        headingControl.DoubleTapped += async (_, args) =>
+                        {
+                            if (inputs.RenameBucket is not { } renameBucket || !IsLiveHeading(out var clicked)
+                                || inputs.CanRenameBucket?.Invoke(clicked) != true) return;
+                            args.Handled = true;
+                            if (!await selectBucket(clicked.Id) || !IsLiveHeading(out var selected)
+                                || highlightedBucketId != selected.Id || inputs.CanRenameBucket?.Invoke(selected) != true) return;
+                            BeginHeadingEdit(groupKey, headingControl, selected, renameBucket);
+                        };
+                    }
                 }
+                headingCache[groupKey] = (heading.Heading, headingKey, group.HeaderBucket);
+                HighlightHeading(heading.Heading, group.HeaderBucket?.Id);
 
                 var groupChildren = new List<Control>();
-                groupChildren.Add(heading.Heading);
+                if (!group.IsContinuation)
+                    groupChildren.Add(headingEdit?.Key == groupKey ? headingEdit.Editor : heading.Heading);
 
                 groupChildren.AddRange(eagerBlocks.Select(realize => realize()));
                 if (rows is not null)
@@ -329,6 +394,7 @@ internal sealed class KastnReaderPresenter(StackPanel panel, ScrollViewer scroll
 
         foreach (var staleKey in headingCache.Keys.Where(key => !renderedGroupKeys.Contains(key)).ToList())
         {
+            if (headingEdit?.Key == staleKey) EndHeadingEdit();
             headingCache.Remove(staleKey);
         }
 
@@ -367,12 +433,122 @@ internal sealed class KastnReaderPresenter(StackPanel panel, ScrollViewer scroll
 
     private void RetireSection(string key, Control section)
     {
+        if (headingEdit?.Key == key) EndHeadingEdit();
         if (viewportGroups.Remove(key, out var items)) items.Release();
         foreach (var block in section.GetLogicalDescendants().OfType<Border>())
             if (block.Tag is string id) RetireBlock(id, block);
         headingCache.Remove(key);
         groupCache.Remove(key);
         sectionCache.Remove(key);
+    }
+
+    private void BeginHeadingEdit(string key, TextBlock heading, ZetlBucketSnapshot bucket,
+        Func<ZetlBucketSnapshot, string, Task<bool>> rename)
+    {
+        if (headingEdit is { } current)
+        {
+            current.Editor.Focus();
+            return;
+        }
+        if (heading.Parent is not Panel host) return;
+        var index = host.Children.IndexOf(heading);
+        if (index < 0) return;
+
+        var input = new TextBox
+        {
+            Text = bucket.Name,
+            FontSize = heading.FontSize,
+            FontWeight = heading.FontWeight,
+            TextAlignment = heading.TextAlignment,
+            Margin = heading.Margin
+        };
+        AutomationProperties.SetName(input, "Bucket name");
+        ToolTip.SetTip(input, "Enter to save, Esc to cancel");
+        var edit = new HeadingEdit(key, bucket, input, rename);
+        headingEdit = edit;
+        input.KeyDown += async (_, args) =>
+        {
+            if (args.KeyModifiers != KeyModifiers.None || args.Key is not (Key.Enter or Key.Escape)) return;
+            args.Handled = true;
+            if (headingEdit != edit || input.IsReadOnly) return;
+            if (args.Key == Key.Escape)
+            {
+                EndHeadingEdit(restoreFocus: true);
+                return;
+            }
+
+            await CommitHeadingEditAsync(edit, leaving: false);
+        };
+        input.LostFocus += (_, _) => Dispatcher.UIThread.Post(async () =>
+        {
+            if (headingEdit == edit && !input.IsFocused)
+                await CommitHeadingEditAsync(edit, leaving: true);
+        }, DispatcherPriority.Background);
+        host.Children[index] = input;
+        input.Focus();
+        input.SelectAll();
+    }
+
+    public Task FinishHeadingEditAsync(string? nextBucketId) =>
+        headingEdit is { } edit && edit.Bucket.Id != nextBucketId
+            ? CommitHeadingEditAsync(edit, leaving: true)
+            : Task.CompletedTask;
+
+    public void FinishHeadingEditOnOutsidePress(PointerPressedEventArgs args)
+    {
+        if (headingEdit is not { } edit || args.Source is not Visual source
+            || ReferenceEquals(source, edit.Editor) || edit.Editor.IsVisualAncestorOf(source)) return;
+
+        // Some of the reader surface is not focusable. Let the pointer press
+        // route normally, then close the field even if its focus never moved.
+        Dispatcher.UIThread.Post(async () =>
+        {
+            if (headingEdit == edit) await CommitHeadingEditAsync(edit, leaving: true);
+        }, DispatcherPriority.Background);
+    }
+
+    private async Task CommitHeadingEditAsync(HeadingEdit edit, bool leaving)
+    {
+        if (headingEdit != edit) return;
+        edit.Editor.IsReadOnly = true;
+        var saved = await (edit.SaveTask ??= edit.Rename(edit.Bucket, edit.Editor.Text ?? ""));
+        if (headingEdit != edit) return;
+        if (saved || leaving)
+            EndHeadingEdit(restoreFocus: !leaving && edit.Editor.IsFocused);
+        else
+        {
+            edit.SaveTask = null;
+            edit.Editor.IsReadOnly = false;
+        }
+    }
+
+    private void UpdateBucketSelection(string? selectedBucketId)
+    {
+        var previous = highlightedBucketId;
+        highlightedBucketId = selectedBucketId;
+        if (headingEdit is { } edit && edit.Bucket.Id != selectedBucketId && !edit.Editor.IsReadOnly)
+            EndHeadingEdit();
+        if (previous == selectedBucketId) return;
+        foreach (var heading in headingCache.Values)
+            if (heading.Bucket is { } bucket && (bucket.Id == previous || bucket.Id == selectedBucketId))
+                HighlightHeading(heading.Heading, bucket.Id);
+    }
+
+    private void HighlightHeading(TextBlock heading, string? id)
+    {
+        if (heading.Background is null) return;
+        heading.Background = id is not null && id == highlightedBucketId
+            ? appearance.SurfaceBrush ?? Brushes.Transparent : Brushes.Transparent;
+    }
+
+    private void EndHeadingEdit(bool restoreFocus = false)
+    {
+        if (headingEdit is not { } edit) return;
+        headingEdit = null;
+        if (edit.Editor.Parent is Panel host && host.Children.IndexOf(edit.Editor) is >= 0 and var index
+            && headingCache.TryGetValue(edit.Key, out var heading))
+            host.Children[index] = heading.Heading;
+        if (restoreFocus) scroll.Focus();
     }
 
     private void ClearViewport()
@@ -389,7 +565,7 @@ internal sealed class KastnReaderPresenter(StackPanel panel, ScrollViewer scroll
 
     private ReaderBlock BuildSlipBlock(
         ZetlSlipSnapshot slip, int depth, string marker, KastnSlipContentRenderer renderer,
-        string renderKey, Action<string> selectSlip, bool checkable)
+        string renderKey, KastnReaderRenderInputs inputs, bool checkable)
     {
         ReaderBlock? result = null;
         renderer = renderer.WithActionGuard(() => active && result is not null && IsLive(result));
@@ -459,11 +635,46 @@ internal sealed class KastnReaderPresenter(StackPanel panel, ScrollViewer scroll
         result = new ReaderBlock(slip.Id, block, renderKey, renderedContent, pictureImage, pictureStatus);
         result.PictureLease = pictureLease;
         if (pictureImage is not null) result.PictureCancellation = new();
+        var selectionModifiers = KeyModifiers.None;
         block.PointerPressed += (_, args) =>
         {
-            if (!args.Handled && active && IsLive(result)) selectSlip(slip.Id);
+            var pointer = args.GetCurrentPoint(block).Properties;
+            if (args.Handled || !active || !IsLive(result) || pointer.IsRightButtonPressed || pointer.IsMiddleButtonPressed)
+                return;
+            selectionModifiers = args.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Shift);
+            if (inputs.SelectFromReader is { } select) select(slip.Id, selectionModifiers);
+            else inputs.SelectSlip(slip.Id);
         };
+        if (inputs.EditSlip is { } editSlip && slip.Type == ZetlSlipType.Text && !ZetlBlockKinds.IsStructural(slip.BlockKind))
+        {
+            block.DoubleTapped += (_, args) =>
+            {
+                if (!active || !IsLive(result) || ReferenceEquals(editorHost, block)
+                    || selectionModifiers != KeyModifiers.None) return;
+                args.Handled = true;
+                editSlip(slip.Id);
+            };
+        }
         return result;
+    }
+
+    public bool ShowInlineEditor(string slipId, Control editor)
+    {
+        if (!active || !blocks.TryGetValue(slipId, out var block)) return false;
+        if (ReferenceEquals(editorHost, block)) return true;
+        RemoveInlineEditor();
+        editorHost = block;
+        editorHostContent = block.Child;
+        block.Child = editor;
+        return true;
+    }
+
+    public void RemoveInlineEditor()
+    {
+        if (editorHost is null) return;
+        editorHost.Child = editorHostContent;
+        editorHost = null;
+        editorHostContent = null;
     }
 
     private bool IsLive(ReaderBlock block) => !disposed
@@ -498,14 +709,18 @@ internal sealed class KastnReaderPresenter(StackPanel panel, ScrollViewer scroll
         }
     }
 
-    public void UpdateSelection(string? selectedSlipId, bool scrollIntoView = true)
+    public void UpdateSelection(string? selectedSlipId, bool scrollIntoView = true,
+        IReadOnlyList<string>? selectedSlipIds = null)
     {
         if (disposed || !active) return;
         var version = ++selectionVersion;
-        if (highlightedSlipId is not null && blocks.TryGetValue(highlightedSlipId, out var previous))
-            ApplyHighlight(previous, false);
+        foreach (var id in highlightedSlips)
+            if (blocks.TryGetValue(id, out var previous)) ApplyHighlight(previous, false);
+        highlightedSlips = (selectedSlipIds ?? (selectedSlipId is null ? [] : [selectedSlipId])).ToHashSet(StringComparer.Ordinal);
+        foreach (var id in highlightedSlips)
+            if (blocks.TryGetValue(id, out var selectedBlock)) ApplyHighlight(selectedBlock, true);
         highlightedSlipId = selectedSlipId;
-        if (selectedSlipId is null) return;
+        if (selectedSlipId is null || highlightedSlips.Count > 1) return;
         if (usesViewport && scrollIntoView)
         {
             scroll.UpdateLayout();
@@ -517,8 +732,6 @@ internal sealed class KastnReaderPresenter(StackPanel panel, ScrollViewer scroll
             }, DispatcherPriority.Background);
         }
         if (!slipCache.TryGetValue(selectedSlipId, out var selected)) return;
-        ApplyHighlight(selected.Block, true);
-        highlightedSlipId = selectedSlipId;
         if (!scrollIntoView || usesViewport) return;
         selected.Block.BringIntoView();
         Dispatcher.UIThread.Post(() =>

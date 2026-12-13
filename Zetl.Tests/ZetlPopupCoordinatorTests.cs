@@ -8,6 +8,7 @@ using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Xunit;
 using BoardWindow = ZetlApp::ZETL.BoardWindow;
+using BoardNoteItem = ZetlApp::ZETL.BoardNoteItem;
 using CompileWindow = ZetlApp::ZETL.CompileWindow;
 using IZetlClickAwayWatcher = ZetlApp::ZETL.IZetlClickAwayWatcher;
 using NoteCaptureWindow = ZetlApp::ZETL.NoteCaptureWindow;
@@ -18,6 +19,162 @@ namespace ZETL.Tests;
 
 public sealed class ZetlPopupCoordinatorTests
 {
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BoardReturnsToViewedSlipUntilANewCaptureSupersedesIt(bool shifted)
+    {
+        using var fixture = new Fixture();
+        fixture.Store.SetActiveProject(fixture.Project.Id, shifted);
+        var bucket = fixture.Project.Buckets.First();
+        var first = fixture.Store.AddSlip(bucket, "first", "copy");
+        fixture.Store.AddSlip(bucket, "second", "copy");
+        BoardWindow Open()
+        {
+            BoardWindow? opened = null;
+            fixture.Owner.ShowBoard(shifted, null, () => opened = fixture.Board(shifted));
+            return opened!;
+        }
+        var board = Open();
+        SelectSlip(board, first.Id);
+        board.Close();
+        board = Open();
+        Assert.Equal(first.Id, SelectedSlip(board));
+        board.Close();
+
+        var olderClock = fixture.Store.AddSlip(bucket, "captured later despite clock adjustment", "copy",
+            createdAtUtc: DateTime.UtcNow.AddDays(-1));
+        fixture.Owner.RecordCapture(new(shifted, fixture.Project.Id, bucket.Id, olderClock.Id));
+        board = Open();
+        Assert.Equal(olderClock.Id, SelectedSlip(board));
+        SelectSlip(board, first.Id);
+        board.Close();
+        board = Open();
+        Assert.Equal(first.Id, SelectedSlip(board));
+    }
+
+    [AvaloniaFact]
+    public void CaptureCanOpenAnotherProjectWithoutChangingItsActivationAndKeepsLanesIndependent()
+    {
+        using var fixture = new Fixture();
+        var other = fixture.Store.CreateProject("Other", ["Inbox", "Pictures"], "Inbox");
+        fixture.Store.SetActiveProject(fixture.Project.Id);
+        fixture.Store.SetActiveProject(fixture.Project.Id, shifted: true);
+        var mainBucket = fixture.Project.Buckets.First();
+        var original = fixture.Store.AddSlip(mainBucket, "viewed", "copy");
+        var bucket = other.Buckets.Last();
+        var first = fixture.Store.AddSlip(bucket, "new one", "copy");
+        var latest = fixture.Store.AddSlip(bucket, "new two", "copy");
+        fixture.Owner.RecordCapture(new(false, other.Id, bucket.Id, first.Id));
+        fixture.Owner.RecordCapture(new(false, other.Id, bucket.Id, latest.Id));
+
+        var normal = fixture.Board(false);
+        fixture.Owner.ShowBoard(false, null, () => normal);
+        Assert.Equal(other.Id, normal.ShownProjectId);
+        Assert.Equal(latest.Id, SelectedSlip(normal));
+        Assert.Equal(fixture.Project.Id, fixture.Store.GetActiveProject()!.Id);
+        normal.Close();
+        normal = fixture.Board(false);
+        fixture.Owner.ShowBoard(false, null, () => normal);
+        Assert.Equal(other.Id, normal.ShownProjectId);
+        Assert.Equal(latest.Id, SelectedSlip(normal));
+
+        var shift = fixture.Board(true);
+        fixture.Owner.ShowBoard(true, null, () => shift);
+        Assert.Equal(fixture.Project.Id, shift.ShownProjectId);
+        Assert.Equal(original.Id, SelectedSlip(shift));
+    }
+
+    [AvaloniaFact]
+    public void BackgroundCapturePreservesEditingUntilTheNextDeliberateBoardOpen()
+    {
+        using var fixture = new Fixture();
+        var bucket = fixture.Project.Buckets.First();
+        var original = fixture.Store.AddSlip(bucket, "original", "copy");
+        var board = fixture.Board(false);
+        fixture.Owner.ShowBoard(false, null, () => board);
+        board.FindControl<TextBox>("noteEditor")!.Text = "unsaved edit";
+        var captured = fixture.Store.AddSlip(bucket, "new capture", "copy");
+        fixture.Owner.RecordCapture(new(false, fixture.Project.Id, bucket.Id, captured.Id));
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(original.Id, SelectedSlip(board));
+        Assert.Equal("unsaved edit", board.FindControl<TextBox>("noteEditor")!.Text);
+        fixture.Owner.ShowBoard(false, null, () => throw new InvalidOperationException());
+        Assert.Equal("unsaved edit", original.Text);
+        Assert.Equal(captured.Id, SelectedSlip(board));
+    }
+
+    [AvaloniaFact]
+    public void RemovedPendingCaptureFallsBackToTheRememberedView()
+    {
+        using var fixture = new Fixture();
+        var bucket = fixture.Project.Buckets.First();
+        var viewed = fixture.Store.AddSlip(bucket, "viewed", "copy");
+        var board = fixture.Board(false);
+        fixture.Owner.ShowBoard(false, null, () => board);
+        board.Close();
+        var captured = fixture.Store.AddSlip(bucket, "removed", "copy");
+        fixture.Owner.RecordCapture(new(false, fixture.Project.Id, bucket.Id, captured.Id));
+        fixture.Store.DeleteSlip(bucket, captured.Id);
+        board = fixture.Board(false);
+        fixture.Owner.ShowBoard(false, null, () => board);
+        Assert.Equal(viewed.Id, SelectedSlip(board));
+    }
+
+    private static string SelectedSlip(BoardWindow board) =>
+        Assert.IsType<BoardNoteItem>(board.FindControl<ListBox>("noteList")!.SelectedItem).Slip.Id;
+
+    private static void SelectSlip(BoardWindow board, string id)
+    {
+        var notes = board.FindControl<ListBox>("noteList")!;
+        notes.SelectedItem = notes.Items.Cast<BoardNoteItem>().Single(row => row.Slip.Id == id);
+    }
+
+    [AvaloniaFact]
+    public void DeliberateViewingAfterCaptureWinsAndAChangedActiveProjectIsStillRespected()
+    {
+        using var fixture = new Fixture();
+        var bucket = fixture.Project.Buckets.First();
+        var viewed = fixture.Store.AddSlip(bucket, "viewed", "copy");
+        fixture.Store.AddSlip(bucket, "other", "copy");
+        var board = fixture.Board(false);
+        fixture.Owner.ShowBoard(false, null, () => board);
+        var captured = fixture.Store.AddSlip(bucket, "captured", "copy");
+        fixture.Owner.RecordCapture(new(false, fixture.Project.Id, bucket.Id, captured.Id));
+        SelectSlip(board, viewed.Id);
+        board.Close();
+        board = fixture.Board(false);
+        fixture.Owner.ShowBoard(false, null, () => board);
+        Assert.Equal(viewed.Id, SelectedSlip(board));
+        board.Close();
+        var other = fixture.Store.CreateProject("Other", ["Inbox"], "Inbox");
+        var otherSlip = fixture.Store.AddSlip(other.Buckets.First(), "other project", "copy");
+        board = fixture.Board(false);
+        fixture.Owner.ShowBoard(false, null, () => board);
+        Assert.Equal(other.Id, board.ShownProjectId);
+        Assert.Equal(otherSlip.Id, SelectedSlip(board));
+    }
+
+    [AvaloniaFact]
+    public void CapturedSlipIsRevealedInItsCurrentBucketAfterAMove()
+    {
+        using var fixture = new Fixture();
+        var source = fixture.Project.Buckets.First();
+        var destination = fixture.Store.AddBucket(fixture.Project, "Destination", setActive: false);
+        for (var i = 0; i < 120; i++) fixture.Store.AddSlip(destination, $"older {i}", "copy");
+        var captured = fixture.Store.AddSlip(source, "new capture", "copy");
+        fixture.Owner.RecordCapture(new(false, fixture.Project.Id, source.Id, captured.Id));
+        Assert.True(fixture.Store.MoveSlip(fixture.Project, captured, destination));
+        var board = fixture.Board(false);
+        fixture.Owner.ShowBoard(false, null, () => board);
+        Dispatcher.UIThread.RunJobs();
+        board.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(captured.Id, SelectedSlip(board));
+        Assert.Contains(board.FindControl<ListBox>("noteList")!.GetRealizedContainers(),
+            container => container.DataContext is BoardNoteItem row && row.Slip.Id == captured.Id);
+    }
+
     [AvaloniaFact]
     public void RepeatedShowRegistersOnceAndCompletesWhileTheWindowIsVisible()
     {

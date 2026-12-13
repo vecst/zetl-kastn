@@ -4,6 +4,64 @@ Started October 23, 2026 on `codex/linux-key-helper`, following Priority 5 in
 [`linux-roadmap.md`](linux-roadmap.md). The goal is to remove the desktop
 user's need for the `input` group without changing Zetl's tap/hold behavior.
 
+## Current release checkpoint — November 18, 2026
+
+KH-01 through KH-04 are implemented, with deployment and permission migration
+verified on AerynOS. KH-05 is the current release gate. The latest version/tag
+remains `1.0.0-rc.3.1`; a version for the next helper-based Linux candidate has
+not been assigned.
+
+- [x] AerynOS helper installation and removal of the desktop user's broad device
+      access, with physical shortcuts verified.
+- [x] Repair installation persistence across `/usr` replacement. Offline recovery,
+      migration, rollback, and failure-restoration tests pass; Lukas confirmed
+      startup on boot after the November 18 repair.
+- [x] Same-keyboard unplug/replug on AerynOS: Lukas confirmed held Ctrl+B worked
+      before and after reconnecting the keyboard, without a tray reconnect.
+- [x] Resolve normal screen-lock/wake recovery on AerynOS. On November 18 KDE started its
+      screen locker at 20:16:08, coincident with helper authorization revocation;
+      the app/service stayed alive but shortcuts required tray reconnect.
+      Protocol 3 now reports a confirmed same-session lock after releasing the
+      keyboard, and the app reconnects when that user/session is active and
+      unlocked. Automated repeated-lock and panic-preservation tests pass;
+      Lukas confirmed two physical lock/unlock cycles with held Ctrl+B working
+      after each without tray reconnect. Logs confirm both automatic restorations
+      and no helper restarts. Lukas also verified that panic release stays off
+      across lock/unlock and explicit tray reconnect restores it. Unknown failures and session
+      changes retain manual reconnect. Display power-off is not system suspend.
+- [ ] Finish physical lifecycle checks: suspend/resume on a suitable test setup,
+      additional-keyboard and held-key removal cases, held-key startup, forced
+      termination, user switching, and compositor restart.
+- [ ] Verify the helper-based candidate across the intended desktop/session
+      support matrix, including GNOME and X11, and complete desktop workflow,
+      scaling, and Kastn regression checks.
+- [ ] Complete the release/security review and qualify clean matching bundle,
+      AppImage, and helper builds, including fresh install, upgrade/rollback,
+      checksums, and current setup/support documentation.
+
+Lukas has a spare drive available for installing distributions for testing.
+Use the existing AerynOS/KDE machine as the baseline and that drive for additional
+desktop/session coverage. No distribution installation or drive selection has
+been performed as part of this checkpoint.
+
+Suspend is disabled on Lukas's AerynOS installation because resuming caused a
+kernel panic with the NVIDIA drivers. Do not enable suspend or exercise resume
+on that installation for Zetl testing. Cover suspend/resume on another setup
+with working system sleep; the driver/kernel failure is not a Zetl regression.
+
+Hotplug means unplugging/reconnecting the same physical keyboard while Zetl is
+running, checking ordinary typing and shortcuts afterward. Adding a different
+keyboard or a second simultaneous keyboard is additional coverage when available.
+Recovery means returning input to the desktop without stuck keys after Zetl or
+its helper exits, fails, or uses panic release, then restoring shortcuts by
+restarting/reconnecting. These checks need an SSH or secondary-input recovery
+path and must not begin while unsaved work could be affected.
+
+The Solus deployment was a one-off job. Its permission migration and remaining
+machine-specific checks are deferred, not release blockers. A later visit may
+offer another test opportunity; equivalent GNOME coverage can use the spare
+drive instead.
+
 ## KH-01: Boundary, authorization, and NativeAOT harness
 
 Implemented as a foundation, **not an installed service or app migration**.
@@ -258,8 +316,9 @@ The shared source list also builds its separate NativeAOT kernel test harness.
 **Deployment and permission migration verified on AerynOS/KDE Wayland on
 October 24, 2026.** The additional hardware/platform matrix remains KH-05.
 
-Implementation prepared October 23, 2026. **Attended system installation,
-physical testing, and human-account permission migration remain open.**
+Implementation prepared October 23, 2026. Attended system installation,
+physical testing, and human-account permission migration were subsequently
+verified on AerynOS on October 24; see the validation record below.
 
 - New Linux builds select the trusted helper source. Missing/invalid/incompatible
   helpers produce setup guidance; there is no implicit raw fallback. The existing
@@ -269,14 +328,17 @@ physical testing, and human-account permission migration remain open.**
   **Reconnect Shortcuts** menu action. Reconnect disposes the prior source and
   makes a fresh connection/context. An explicit reconnect can retry a closing
   service up to three times, only before Hello was accepted. An armed connection
-  is never retried automatically; panic, lock/session loss, and unknown disconnects
-  stay off until the user reconnects. Injection failures are never retried.
+  is never blindly retried. Protocol 3 adds automatic restoration only after an
+  authenticated same-session lock notice and a subsequent active/unlocked check.
+  Panic, other session loss, and unknown disconnects stay off until the user
+  reconnects. Injection failures are never retried.
 - The standalone NativeAOT payload includes service/socket units, sysusers,
   module-load and dedicated uinput rules, installer, license, and an exact
   SHA256 manifest. Both the Linux bundle and AppImage include it. AppImage
   entrypoints cover installation, status, rollback, and uninstall without needing
   to keep an AppImage mounted while the privileged service runs.
-- Installation uses `/usr/libexec/zetl-key-helper` and root-owned `/etc` assets.
+- Installation now uses `/var/lib/zetl-key-helper` and root-owned `/etc` assets
+  (the November 18 persistence repair migrates the former `/usr/libexec` location).
   It refuses symlink/writable destinations and unmanaged conflicting assets,
   stages before swapping, keeps a previous payload, and restores files/history
   after a failed swap. Live recovery also attempts to restore service enablement
@@ -413,12 +475,57 @@ rootless user namespaces let these tests run without host administrator access.
 
 ## KH-05: Hardware and release gate
 
+The [December 11 Bazzite deployment](linux-bazzite-test-session.md) updates its
+older raw-input app to the current protocol-3 test bundle. It builds in a
+rootless container and runs with SELinux enforcing, using a persistent `bin_t`
+mapping for the helper and restored file contexts at final install paths.
+Ordinary typing and held shortcuts are user-verified. Permission migration and a
+full restart are complete: the running app has no `input` group, the direct-access
+audit passes, autostart works, and the helper has zero restarts. Logs also show a
+successful normal lock/unlock recovery and deep sleep/resume with subsequent
+capture. Lukas reports no issues in hotplug/panic, capture/Compose/Replay and both
+lanes, Kastn persistence/PDF, and sleep/resume. The controlled repeat installation
+also passes with profile fingerprints unchanged, SELinux enforcing, correct
+labels, and the access audit still passing. The broader release matrix remains
+in that deployment record.
+
 The [October 27 Solus GNOME deployment](linux-solus-gnome-test-session.md)
 exposed a Logitech wireless keyboard with wheel/volume axes that the original
 keyboard-only filter skipped. The targeted accessory-forwarding fix passes the
 kernel probe and is installed there. The user confirms normal typing, mouse
-behavior, and Replay work. That machine's legacy input-group migration remains
-open, along with its broader lifecycle and Kastn regression checks.
+behavior, and Replay work. Its legacy input-group migration, broader lifecycle,
+and Kastn regression checks are deferred: Lukas clarified on November 18 that
+this was a one-off job, not a required release-test machine. The spare test drive
+can provide equivalent desktop coverage. See the current checkpoint above.
+
+The [December 12 Mint deployment](linux-mint-test-session.md) passes the full
+Cinnamon/X11 tour and reboot/autostart with NVIDIA's driver. Its post-reboot
+audit found a named uinput ACL from systemd 255 interpreting `TAG-=` as a grant
+in a static-node rule. The corrected packaging passes a real-daemon isolated
+regression probe and is installed; the fresh access audit now passes, with the
+helper active and the app matching Cinnamon's session. A subsequent reboot
+also passes the access audit, with no static uaccess marker and zero helper
+restarts. Lock/unlock permission persistence verification remains pending.
+Mint's suspend test resumes the desktop, but the helper's desktop-context lease
+expires as sleep begins and shortcuts require manual tray reconnect. The user
+confirms reconnect restores them; logs corroborate the sleep/lease/reconnect
+sequence and the post-resume access audit still passes. Automatic suspend
+recovery was an open platform finding, distinct from AerynOS's kernel panic.
+The subsequent protocol-4 candidate explicitly identifies sleep preparation,
+uses a bounded logind delay inhibitor to release devices before the desktop is
+frozen, and reconnects only after the same session is awake and unlocked. Full
+Linux/Windows suites and real socket sleep/panic tests pass; the matching update
+is installed on Mint and its live inhibitor, IPC connection, and access audit
+verify. The first physical attempt exposed a slow desktop-context query before
+the first policy packet; collecting a fresh bounded context before opening the
+transport fixes that startup race. The revised candidate passes repeated normal
+suspend/resume and preserves physical panic release across sleep, with explicit
+manual reconnect afterward. Both full platform suites pass (2,059 cases each).
+See
+the deployment record for exact tests and retained installer-test limitations.
+Two offline installer rollback/failure-injection tests also fail on Mint against
+both original and corrected payloads; investigate those existing failures before
+claiming this platform's full installer gate passes.
 
 - Native typing and tap latency, held copy/cut, both lanes, Replay and Compose,
   custom timing, calibration, and focus behavior under actual use.

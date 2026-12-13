@@ -3,6 +3,24 @@
 This is the authoritative checklist for Linux platform work. The keyboard model
 and architecture rationale live in [`linux-port.md`](linux-port.md).
 
+## Current checkpoint — November 18, 2026
+
+The helper-based port is in hardware and release hardening (KH-05). The current
+next-candidate markers and test scope are in the
+[helper release checkpoint](linux-key-helper-worklist.md#current-release-checkpoint--november-18-2026).
+Lukas confirmed boot startup after the persistent-helper installation repair.
+A spare drive is available for distribution testing; the one-off Solus machine's
+permission migration is deferred and does not block release. Earlier sections
+below retain historical implementation checklists and desktop observations.
+
+December 12 update: the [Mint test record](linux-mint-test-session.md) captures
+Cinnamon/X11 tour and autostart passes, the corrected systemd-255 uinput ACL
+rule, and the protocol-4 suspend recovery candidate. Its automated validation
+passes and the matching app/helper update is installed. A subsequent app fix
+collects fresh desktop context before opening the post-wake handshake; attended
+repeated suspend recovery and panic preservation now pass. This does not close
+the broader release matrix or the existing offline installer test findings.
+
 ## Target
 
 - One Avalonia application and behavior model on Windows, X11, and Wayland
@@ -269,7 +287,8 @@ User setup, install, and rollback are in [`linux-setup.md`](linux-setup.md).
 ## Priority 5: Privilege-Separated Key Helper
 
 Agreed October 14, 2026 as the proper Linux permission model, to land before
-the open-source release. The `input` group stays as the simple path until then.
+the open-source release. Current builds use the system helper; desktop-user
+membership in `input` is the legacy model.
 
 Implementation batches and validation are tracked in
 [`linux-key-helper-worklist.md`](linux-key-helper-worklist.md). KH-01 establishes
@@ -279,7 +298,7 @@ cached paste policy, and acknowledged injection. KH-03 adds the NativeAOT
 device-owning daemon, authenticated Unix transport, independent revocation,
 seat0 filtering, and isolated kernel lifecycle checks. The normal Linux backend
 switch and installation tooling are implemented in KH-04; attended
-deployment and permission migration remain open. Desktop/hardware release
+deployment and permission migration are verified on AerynOS. Desktop/hardware release
 verification remains KH-05. The checklist below includes those release
 gates, not only the implemented/tested components.
 

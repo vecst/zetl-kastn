@@ -40,11 +40,13 @@ internal sealed class KastnMoveOperation
         {
             var bucket = index.Bucket(Plan.SourceId)!;
             var steps = new List<(ZetlCommandKind, object)>();
-            if (bucket.ParentBucketId != Plan.NewParentBucketId)
+            if (bucket.ParentBucketId != Plan.NewParentBucketId || Plan.Action == KastnDropAction.GroupPlace)
                 steps.Add((ZetlCommandKind.UpdateBucket, new UpdateBucketCommand
                 {
                     Name = bucket.Name, ParentBucketId = Plan.NewParentBucketId,
-                    Settings = bucket.Settings with { }, RenderKind = bucket.RenderKind
+                    Settings = bucket.Settings with { }, RenderKind = bucket.RenderKind,
+                    SetGroupPlacement = Plan.Action == KastnDropAction.GroupPlace,
+                    GroupPlacement = Plan.Action == KastnDropAction.GroupPlace ? new(Plan.BeforeSlipId) : null
                 }));
             if (Plan.Action == KastnDropAction.BucketReorder)
                 steps.Add((ZetlCommandKind.ReorderBucket, new ReorderBucketCommand { BeforeBucketId = Plan.BeforeBucketId }));
@@ -105,7 +107,8 @@ internal sealed class KastnMoveOperation
             }
             var bucket = response.Payload.Value.Deserialize<ZetlBucketSnapshot>(ZetlProtocolJson.Options);
             return bucket is not null && bucket.Id == command.TargetId
-                && bucket.Revision == command.ExpectedTargetRevision + 1 && bucket.ParentBucketId == plan.NewParentBucketId;
+                && bucket.Revision == command.ExpectedTargetRevision + 1 && bucket.ParentBucketId == plan.NewParentBucketId
+                && (plan.Action != KastnDropAction.GroupPlace || bucket.GroupPlacement == new ZetlGroupPlacement(plan.BeforeSlipId));
         }
         catch (JsonException) { return false; }
     }

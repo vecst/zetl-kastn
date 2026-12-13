@@ -29,7 +29,7 @@ internal static class ZetlTreeText
         var output = new StringBuilder().AppendLine(title.Trim()).AppendLine();
         foreach (var (heading, depth, texts) in groups)
         {
-            output.AppendLine(IndentedLine(heading, depth));
+            if (heading.Length > 0) output.AppendLine(IndentedLine(heading, depth));
             foreach (var text in texts)
             {
                 AppendIndentedText(output, text, depth + 1);

@@ -1263,6 +1263,49 @@ public class ZetlProjectServiceTests
         Assert.Equal(before, ZetlProtocolJson.ToElement(ZetlProjectSnapshotMapper.ToSnapshot(project)).GetRawText());
     }
 
+    [Fact]
+    public void GroupingDirectSlipsMovesThemInOneDurableProjectChange()
+    {
+        using var temp = new TempStateDirectory();
+        var store = CreateStoreWithProject(temp, out var project, out var parent);
+        var first = store.AddSlip(parent, "before", "copy");
+        var selectedOne = store.AddSlip(parent, "selected one", "copy");
+        var middle = store.AddSlip(parent, "between", "copy");
+        var selectedTwo = store.AddSlip(parent, "selected two", "copy");
+        var tail = store.AddSlip(parent, "after", "copy");
+        var other = store.AddBucket(project, "Other", setActive: false);
+        var foreign = store.AddSlip(other, "foreign", "copy");
+        var service = new ZetlProjectService(store);
+        var request = new AddBucketCommand
+        {
+            Name = "Grouped notes", ParentBucketId = parent.Id, RenderKind = ZetlBucketRenderKinds.Group,
+            GroupSlipIds = [selectedTwo.Id, selectedOne.Id]
+        };
+        var sequence = project.ChangeSequence;
+        var invalid = service.Execute(ZetlCommandEnvelope.Create("invalid-group", ZetlCommandKind.AddBucket,
+            request with { GroupSlipIds = [selectedOne.Id, foreign.Id] }, project.Id));
+        Assert.Equal(ZetlResponseStatus.ValidationError, invalid.Status);
+        Assert.Equal(sequence, project.ChangeSequence);
+
+        var response = service.Execute(ZetlCommandEnvelope.Create("valid-group", ZetlCommandKind.AddBucket, request, project.Id));
+        Assert.Equal(ZetlResponseStatus.Success, response.Status);
+        Assert.Equal(sequence + 1, project.ChangeSequence);
+        var group = response.Payload!.Value.Deserialize<ZetlBucketSnapshot>(ZetlProtocolJson.Options)!;
+        Assert.Equal(new ZetlGroupPlacement(middle.Id), group.GroupPlacement);
+        var reloaded = new ZetlStateStore(temp.StatePath);
+        var saved = reloaded.State.Projects.Single(item => item.Id == project.Id);
+        Assert.Equal(new[] { first.Id, middle.Id, tail.Id }, saved.Buckets.Single(bucket => bucket.Id == parent.Id).Slips.Select(slip => slip.Id));
+        Assert.Equal(new[] { selectedOne.Id, selectedTwo.Id }, saved.Buckets.Single(bucket => bucket.Id == group.Id).Slips.Select(slip => slip.Id));
+        Assert.Equal(group.GroupPlacement, saved.Buckets.Single(bucket => bucket.Id == group.Id).GroupPlacement);
+
+        var snapshot = ZetlProjectSnapshotMapper.ToSnapshot(saved);
+        var view = new ZetlViewDocument { Sections = [new() { Title = "Custom section", Buckets = [parent.Name] }] };
+        var sections = ZetlViewRenderer.BuildGroups(snapshot, snapshot.Slips, view);
+        Assert.Equal(new[] { first.Id, selectedOne.Id, selectedTwo.Id, middle.Id, tail.Id },
+            sections.SelectMany(section => section.Slips).Select(slip => slip.Id));
+        Assert.Contains(sections, section => section.HeaderBucket?.Id == group.Id && section.RenderKind == ZetlBucketRenderKinds.Group);
+    }
+
     [Fact] public void BucketRenderKindRoundTrips()
     {
         using var temp = new TempStateDirectory();

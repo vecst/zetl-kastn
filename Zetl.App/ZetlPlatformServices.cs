@@ -17,7 +17,7 @@ internal static class ZetlPlatformServices
         Func<Func<int, bool, bool, bool, bool>, Func<int, bool, bool, bool, bool>> instrument)
     {
         if (OperatingSystem.IsLinux() && !allowInjectedInputForTesting)
-            return new ZetlReconnectableGestureSource(() =>
+            return ZetlReconnectableGestureSource.ForLinux(() =>
                 new ZetlHelperGestureSource(new ZetlUnixKeyHelperTransport(), config, log));
         var keyboard = CreateKeyboard(log, allowInjectedInputForTesting);
         return new ZetlLocalGestureSource(keyboard, config, clipboard.GetChangeToken, log,

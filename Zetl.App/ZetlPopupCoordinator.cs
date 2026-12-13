@@ -15,6 +15,7 @@ internal sealed class ZetlPopupCoordinator : IDisposable
     private readonly Dictionary<ZetlPopupWindow, Registration> popups = [];
     private readonly Dictionary<bool, BoardWindow> boards = [];
     private readonly Dictionary<bool, string?> lastBoardProjects = [];
+    private readonly Dictionary<bool, ZetlBoardNavigation> boardNavigation = [];
     private bool watchingStopped;
     private bool disposed;
 
@@ -45,6 +46,7 @@ internal sealed class ZetlPopupCoordinator : IDisposable
             board = createBoard();
             board.ShowInTaskbar = false;
             board.RememberedProjectId = lastBoardProjects.GetValueOrDefault(shifted);
+            board.Navigation = Navigation(shifted);
             boards[shifted] = board;
             Register(board, new(null, () =>
             {
@@ -57,6 +59,19 @@ internal sealed class ZetlPopupCoordinator : IDisposable
         board.DismissOnDeactivate = target is not null;
         board.ShowActiveProject();
         showWindow(board, target);
+    }
+
+    public void RecordCapture(ZetlCapturedSlip capture)
+    {
+        if (!disposed)
+            Navigation(capture.Shifted).PendingCapture = new(capture.ProjectId, capture.BucketId, capture.SlipId);
+    }
+
+    private ZetlBoardNavigation Navigation(bool shifted)
+    {
+        if (!boardNavigation.TryGetValue(shifted, out var navigation))
+            boardNavigation[shifted] = navigation = new();
+        return navigation;
     }
 
     // Match host shutdown ordering: stop watching before final log flushes,

@@ -18,7 +18,9 @@ internal enum KeyHelperMessageKind : ushort
     Hold = 0x104,
     ComboEnded = 0x105,
     Result = 0x106,
-    HoldCounterStopped = 0x107
+    HoldCounterStopped = 0x107,
+    SessionLocked = 0x108,
+    SessionSleeping = 0x109
 }
 
 // Fixed-size values only: no text, raw key events, paths, command lines,
@@ -29,7 +31,7 @@ internal readonly record struct KeyHelperMessage(
 
 internal static class KeyHelperProtocol
 {
-    public const ushort Version = 2;
+    public const ushort Version = 4;
     public const int PacketSize = 40;
     private const uint Magic = 0x50484B5A; // ZKHP
 
@@ -58,6 +60,9 @@ internal static class KeyHelperProtocol
 
     public static bool IsServerMessage(KeyHelperMessage message) => message.Kind switch
     {
+        // Terminal notice, sent only after keyboard ownership has been released.
+        KeyHelperMessageKind.SessionLocked or KeyHelperMessageKind.SessionSleeping => message.Id == 0 && message.Value == 0
+            && message.Extra == 0 && message.Flags == 0 && NoGesture(message),
         KeyHelperMessageKind.Ready => message.Id != 0 && message.Value == 0
             && message.Extra == 0 && message.Flags == 0 && NoGesture(message),
         KeyHelperMessageKind.Result => message.Id != 0 && message.Value is 0 or 1

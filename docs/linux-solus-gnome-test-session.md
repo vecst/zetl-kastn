@@ -69,6 +69,12 @@ desktop payload is also saved at
 
 ## Remaining checks
 
+November 18 scope clarification from Lukas: this was a one-off job on someone
+else's machine. Permission migration and the remaining checks below are deferred
+and do not block the next Linux release. A future visit may provide another test
+opportunity; the machine is not a required ongoing test target. The recorded
+legacy device access remains an observation, not a completed migration.
+
 - Kastn is installed but its full functional regression has not been performed.
 - Tim already belonged to `input` before installation. The initial normal-user
   audit reported keyboard read access remains; uinput writes were denied.

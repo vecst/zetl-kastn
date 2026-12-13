@@ -113,26 +113,29 @@ internal static class KastnPdfRenderer
         // exactly like the text/Markdown/HTML renderers.
         foreach (var group in ZetlViewRenderer.BuildGroups(project, slips, view))
         {
-            var heading = section.AddParagraph(ZetlViewRenderer.HeadingText(group, view));
-            heading.Format.Font.Size = Math.Max(11, 20 - (2 * group.EffectiveLevel));
-            heading.Format.Font.Bold = true;
-            heading.Format.Alignment = ZetlViewRenderer.NormalizeHeadingAlign(group.HeadingAlign) switch
+            if (!group.IsContinuation)
             {
-                "center" => ParagraphAlignment.Center,
-                "right" => ParagraphAlignment.Right,
-                _ => ParagraphAlignment.Left,
-            };
-            heading.Format.SpaceBefore = Unit.FromPoint(10);
-            heading.Format.SpaceAfter = Unit.FromPoint(4);
-            heading.Format.LeftIndent = Unit.FromPoint(group.Depth * 14);
-            // A container "group" reads as a shaded, boxed header bar so it is visibly a
-            // grouping rather than an ordinary section.
-            if (group.RenderKind == ZetlBucketRenderKinds.Group)
-            {
-                heading.Format.Shading.Color = new Color(0xF2, 0xF2, 0xF2);
-                heading.Format.Borders.Color = new Color(0xCC, 0xCC, 0xCC);
-                heading.Format.Borders.Width = 0.75;
-                heading.Format.Borders.Distance = Unit.FromPoint(3);
+                var heading = section.AddParagraph(ZetlViewRenderer.HeadingText(group, view));
+                heading.Format.Font.Size = Math.Max(11, 20 - (2 * group.EffectiveLevel));
+                heading.Format.Font.Bold = true;
+                heading.Format.Alignment = ZetlViewRenderer.NormalizeHeadingAlign(group.HeadingAlign) switch
+                {
+                    "center" => ParagraphAlignment.Center,
+                    "right" => ParagraphAlignment.Right,
+                    _ => ParagraphAlignment.Left,
+                };
+                heading.Format.SpaceBefore = Unit.FromPoint(10);
+                heading.Format.SpaceAfter = Unit.FromPoint(4);
+                heading.Format.LeftIndent = Unit.FromPoint(group.Depth * 14);
+                // A container "group" reads as a shaded, boxed header bar so it is visibly a
+                // grouping rather than an ordinary section.
+                if (group.RenderKind == ZetlBucketRenderKinds.Group)
+                {
+                    heading.Format.Shading.Color = new Color(0xF2, 0xF2, 0xF2);
+                    heading.Format.Borders.Color = new Color(0xCC, 0xCC, 0xCC);
+                    heading.Format.Borders.Width = 0.75;
+                    heading.Format.Borders.Distance = Unit.FromPoint(3);
+                }
             }
 
             // Each note carries its own list kind; ordered notes count over their run
@@ -455,7 +458,27 @@ internal static class KastnPdfRenderer
                     {
                         formatted.Italic = true;
                     }
+                    else if (emphasis.Kind == ZetlInlineStyleKinds.Underline)
+                    {
+                        formatted.Font.Underline = Underline.Single;
+                    }
                     AppendInlines(formatted, emphasis.Children, isResolved);
+                    break;
+                case ZetlTypographySpan typography:
+                    var styled = target.AddFormattedText();
+                    switch (typography.Kind)
+                    {
+                        case ZetlInlineStyleKinds.FontFamily:
+                            styled.Font.Name = KastnPdfFontResolver.NormalizeFamilyName(typography.Value);
+                            break;
+                        case ZetlInlineStyleKinds.FontSize:
+                            styled.Font.Size = int.Parse(typography.Value, System.Globalization.CultureInfo.InvariantCulture);
+                            break;
+                        case ZetlInlineStyleKinds.TextColor when ZetlSlipTypography.TextColorRgb(typography.Value) is { } rgb:
+                            styled.Font.Color = new Color(rgb.Red, rgb.Green, rgb.Blue);
+                            break;
+                    }
+                    AppendInlines(styled, typography.Children, isResolved);
                     break;
                 case ZetlLink link:
                     if (ZetlLinkSafety.TryNormalizeTarget(link.Url, out var safeTarget))

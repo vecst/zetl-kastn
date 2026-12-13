@@ -57,6 +57,7 @@ internal sealed class KastnTreeProjection
         {
             var (before, after) = (old.Buckets[i], project.Buckets[i]);
             if (before.Id != after.Id || before.ParentBucketId != after.ParentBucketId
+                || before.GroupPlacement != after.GroupPlacement
                 || KastnWorkbench.IsDeletedBucket(before) != KastnWorkbench.IsDeletedBucket(after)) return false;
         }
         for (var i = 0; i < project.Slips.Count; i++)

@@ -89,6 +89,10 @@ public sealed record AddBucketCommand
     // Optional Kastn render kind for the new bucket: "group" / "table" / "latex"
     // create a structural container; "" (default) is a normal bucket.
     public string? RenderKind { get; init; }
+
+    // If supplied, create a Group and move these direct slips from its parent
+    // in one project write. The first selected position becomes the group slot.
+    public IReadOnlyList<string>? GroupSlipIds { get; init; }
 }
 
 public sealed record UpdateBucketCommand
@@ -97,6 +101,8 @@ public sealed record UpdateBucketCommand
     public string? ParentBucketId { get; init; }
     public ZetlBucketSettings Settings { get; init; } = new();
     public string? RenderKind { get; init; }
+    public bool SetGroupPlacement { get; init; }
+    public ZetlGroupPlacement? GroupPlacement { get; init; }
 }
 
 public sealed record SetBucketHeadingCommand

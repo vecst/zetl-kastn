@@ -25,7 +25,7 @@ mapping = Path("/proc/self/uid_map").read_text().split()
 if os.getuid() != 0 or mapping[:2] == ["0", "0"]:
     raise SystemExit("Run in a rootless user/mount/pid namespace: unshare -Urmpf --map-auto python3 ...")
 payload = args.payload.resolve()
-native_path = "/usr/libexec/zetl-key-helper/zetl-key-helper"
+native_path = "/var/lib/zetl-key-helper/zetl-key-helper"
 
 
 def copy_library_tree(root, executable):

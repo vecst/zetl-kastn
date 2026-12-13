@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Chordl;
+using ZETL.KeyHelper;
 using Xunit;
 
 namespace ZETL.Tests;
@@ -7,6 +8,106 @@ namespace ZETL.Tests;
 [Collection(RealTimeCollection.Name)]
 public sealed class ZetlReconnectableGestureSourceTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConfirmedPauseWaitsForTheSameAwakeUnlockedSessionAndThenRestoresOnce(bool sleeping)
+    {
+        var original = new KeyHelperSeat("desktop", 1000, true, true, true);
+        KeyHelperSeat? seat = original;
+        var first = new Source { ResumeAfterUnlock = !sleeping, ResumeAfterSleep = sleeping };
+        var second = new Source();
+        var sources = new Queue<Source>([first, second]);
+        var restored = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var wrapper = new ZetlReconnectableGestureSource(() => sources.Dequeue(),
+            () => Volatile.Read(ref seat), TimeSpan.FromMilliseconds(10));
+        wrapper.SetContextProvider(() => new(new(42), 0));
+        wrapper.UpdateTiming(444, 55);
+        Assert.True(wrapper.Start(Callbacks() with { Restored = () => restored.TrySetResult() }));
+        Volatile.Write(ref seat, original with { Unlocked = false, PreparingForSleep = sleeping });
+        first.Disconnect("locked");
+        Assert.True(wrapper.WaitingForUnlock);
+        foreach (var unavailable in new KeyHelperSeat?[] { null, original with { Unlocked = false },
+            original with { Active = false }, original with { LocalDesktop = false },
+            original with { SessionId = "different" }, original with { UserId = 1001 },
+            original with { PreparingForSleep = true } })
+        {
+            Volatile.Write(ref seat, unavailable);
+            await Task.Delay(30);
+            Assert.Single(sources);
+        }
+        Volatile.Write(ref seat, original with { Generation = 3 });
+        await restored.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Empty(sources);
+        Assert.False(wrapper.WaitingForUnlock);
+        Assert.Null(wrapper.SetupProblem);
+        Assert.Equal((444, 55), second.Timing);
+        Assert.Equal(42u, second.Policy!().Capture.ClipboardToken);
+        Assert.True(await wrapper.SendPaste());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PanicAndUnknownDisconnectStayOffAcrossALockUnlockCycle(bool panic)
+    {
+        var original = new KeyHelperSeat("desktop", 1000, true, true, true);
+        var seat = original;
+        var source = new Source();
+        var creations = 0;
+        using var wrapper = new ZetlReconnectableGestureSource(() => { creations++; return source; },
+            () => Volatile.Read(ref seat), TimeSpan.FromMilliseconds(10));
+        Assert.True(wrapper.Start(Callbacks()));
+        source.Disconnect(panic ? "panic" : "unknown failure");
+        Volatile.Write(ref seat, original with { Unlocked = false, PreparingForSleep = true });
+        await Task.Delay(30);
+        Volatile.Write(ref seat, original);
+        await Task.Delay(50);
+        Assert.Equal(1, creations);
+        Assert.False(wrapper.WaitingForUnlock);
+        Assert.False(await wrapper.SendPaste());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExplicitReconnectAndDisposeCancelThePendingUnlockWorker(bool dispose)
+    {
+        var original = new KeyHelperSeat("desktop", 1000, true, true, true);
+        var seat = original;
+        var first = new Source { ResumeAfterUnlock = true };
+        var sources = new Queue<Source>([first, new Source(), new Source()]);
+        using var wrapper = new ZetlReconnectableGestureSource(() => sources.Dequeue(),
+            () => Volatile.Read(ref seat), TimeSpan.FromMilliseconds(10));
+        Assert.True(wrapper.Start(Callbacks()));
+        Volatile.Write(ref seat, original with { Unlocked = false });
+        first.Disconnect("locked");
+        if (dispose) wrapper.Dispose();
+        else Assert.True(await wrapper.ReconnectAsync());
+        Volatile.Write(ref seat, original);
+        await Task.Delay(60);
+        Assert.Equal(dispose ? 2 : 1, sources.Count);
+        Assert.False(wrapper.WaitingForUnlock);
+    }
+
+    [Fact]
+    public async Task ArmedFailureDuringAutomaticReconnectDoesNotRetryOrRearm()
+    {
+        var original = new KeyHelperSeat("desktop", 1000, true, true, true);
+        var first = new Source { ResumeAfterUnlock = true };
+        var sources = new Queue<Source>([first,
+            new Source { Succeeds = false, CanRetryStartup = false }, new Source()]);
+        var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var wrapper = new ZetlReconnectableGestureSource(() => sources.Dequeue(),
+            () => original, TimeSpan.FromMilliseconds(10));
+        Assert.True(wrapper.Start(Callbacks(_ => { if (!wrapper.WaitingForUnlock) failed.TrySetResult(); })));
+        first.Disconnect("locked");
+        await failed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Single(sources);
+        Assert.False(wrapper.WaitingForUnlock);
+        Assert.NotNull(wrapper.SetupProblem);
+    }
+
     private static ZetlGestureCallbacks Callbacks(Action<string>? disconnected = null) =>
         new((_, _) => { }, (_, _) => { }, _ => false, (_, _) => { }, (_, _, _) => { }, _ => { }, Disconnected: disconnected);
 
@@ -166,6 +267,8 @@ public sealed class ZetlReconnectableGestureSourceTests
         private bool disconnected;
         public string? SetupProblem { get; private set; }
         public bool CanRetryStartup { get; set; }
+        public bool ResumeAfterUnlock { get; set; }
+        public bool ResumeAfterSleep { get; set; }
         public ZetlGestureCallbacks? Handlers;
         public Func<ZetlHelperPolicy>? Policy;
         public (int, int) Timing;

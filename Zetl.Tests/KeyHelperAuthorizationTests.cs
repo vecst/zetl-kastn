@@ -13,7 +13,8 @@ public sealed class KeyHelperAuthorizationTests
     {
         Assert.True(KeyHelperAuthorization.Allows(Peer, Seat));
         foreach (var seat in new[] { null, Seat with { SessionId = "" }, Seat with { UserId = 1001 },
-            Seat with { Active = false }, Seat with { LocalDesktop = false }, Seat with { Unlocked = false } })
+            Seat with { Active = false }, Seat with { LocalDesktop = false }, Seat with { Unlocked = false },
+            Seat with { PreparingForSleep = true } })
             Assert.False(KeyHelperAuthorization.Allows(Peer, seat));
         Assert.False(KeyHelperAuthorization.Allows(Peer with { ProcessId = 0 }, Seat));
         Assert.False(KeyHelperAuthorization.Allows(Peer with { UserId = 0 }, Seat with { UserId = 0 }));

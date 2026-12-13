@@ -16,12 +16,15 @@ internal sealed record ZetlGestureCallbacks(
     Action<ChordlEventContext> NativeTap,
     Action<ChordlEventContext>? Cancelled = null,
     Action<ChordlEventContext, bool>? HoldCounterStopped = null,
-    Action<string>? Disconnected = null);
+    Action<string>? Disconnected = null,
+    Action? Restored = null);
 
 internal interface IZetlGestureSource : IZetlChordSender, IDisposable
 {
     string? SetupProblem { get; }
     bool CanRetryStartup => false;
+    bool ResumeAfterUnlock => false;
+    bool ResumeAfterSleep => false;
     bool Start(ZetlGestureCallbacks callbacks);
     void UpdateTiming(int holdDelayMs, int repeatDelayMs);
     void RefreshContext() { }

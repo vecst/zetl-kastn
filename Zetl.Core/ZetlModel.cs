@@ -129,6 +129,7 @@ internal sealed class ZetlBucket
     // "group" (a boxed labeled container), "table", or "latex". Zetl treats the bucket
     // as ordinary; only Kastn's renderers read this.
     public string RenderKind { get; set; } = "";
+    public ZetlGroupPlacement? GroupPlacement { get; set; }
     [System.Text.Json.Serialization.JsonPropertyName("notes")]
     public List<ZetlSlip> Slips { get; set; } = new();
 }
@@ -330,7 +331,9 @@ internal sealed record ZetlBucketDefinition(
     string DefaultStartingText,
     int DefaultTsvRowLength,
     string? ReplayReviewBucketId,
-    string? RenderKind);
+    string? RenderKind,
+    bool SetGroupPlacement = false,
+    ZetlGroupPlacement? GroupPlacement = null);
 
 internal sealed record ZetlBucketDefaults(IReadOnlyList<string> ProjectBuckets, string CompileMode, int TsvRowLength)
 {

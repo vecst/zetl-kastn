@@ -9,6 +9,30 @@ namespace ZETL.Tests;
 
 public class ZetlRuntimeCaptureTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AutoCaptureNotifiesNavigationForTextAndImagesInEachLane(bool shifted, bool image)
+    {
+        using var temp = new TempStateFile();
+        var store = new ZetlStateStore(temp.Path);
+        var project = store.CreateProject("Capture", ["Inbox"], "Inbox");
+        store.SetActiveProject(project.Id, shifted);
+        var clipboard = new FakeClipboard(image ? null : "captured", changeToken: 2)
+        { Image = image ? new ZetlClipboardImage([1, 2, 3], 30, 20) : null };
+        var coordinator = CreateShortcutCoordinator(store, clipboard, new FakeNotificationSink(), out _, out _);
+        var captures = new List<ZetlCapturedSlip>();
+        coordinator.Inner.CaptureCompleted += (_, capture) => captures.Add(capture);
+        await coordinator.OnPhysicalShortcutPassedThroughAsync(
+            ShortcutContext(VK_C, shifted, clipboardSequenceNumber: 1));
+        var bucket = store.GetActiveBucket(shifted)!;
+        var slip = Assert.Single(bucket.Slips);
+        Assert.Equal(new(shifted, project.Id, bucket.Id, slip.Id), Assert.Single(captures));
+        Assert.Equal(image, slip.IsImage);
+    }
+
     [Fact(DisplayName = "Runtime auto-captures copied text")]
     public static async Task RuntimeAutoCapturesCopiedText()
     {
