@@ -10,9 +10,8 @@ card, use NVIDIA's driver: the open-source `nouveau` driver froze Cinnamon.
 - **A 64-bit Linux desktop.** The bundle is self-contained: no .NET install.
 - **The matching system key helper, systemd, and logind.** The helper owns
   keyboard access and forwards ordinary typing locally. Zetl receives only
-  its supported Ctrl/Shift gestures. Your desktop account does not need the
-  `input` group or permission to write `/dev/uinput`. This implementation
-  supports the active, unlocked local desktop on seat0.
+  its supported Ctrl/Shift gestures. The helper serves the active, unlocked
+  local desktop on seat0.
 - **A clipboard Zetl can watch.** On KDE Plasma 6 and wlroots compositors
   (Sway, labwc, Wayfire, and desktops built on them) Zetl uses the Wayland
   protocol clipboard managers use: `ext-data-control-v1`, or wlroots' older
@@ -22,14 +21,9 @@ card, use NVIDIA's driver: the open-source `nouveau` driver froze Cinnamon.
 
 ## One-time keyboard setup
 
-Install the helper bundled with the app, then start Zetl as your normal user.
-Do not run the desktop app as root. The helper installer needs systemd-sysusers,
-readelf (binutils), udev tools, modprobe, and setfacl/getfacl (the `acl` package).
-For an unpacked bundle:
-
-```bash
-sudo bash ./key-helper/install-key-helper.sh
-```
+Install the helper bundled with the app, then start Zetl as your regular desktop
+user. The helper installer needs `systemd-sysusers`, `readelf` (binutils), udev
+tools, `modprobe`, and `setfacl`/`getfacl` (the `acl` package).
 
 On an enforcing SELinux system such as Fedora/Bazzite, configure the native
 helper's persistent executable label once, before installing it:
@@ -45,19 +39,10 @@ staging-directory labels retained by a rename. `semanage` and `restorecon` are
 required on that setup; the `/var/lib` and `/etc` installation works with a
 read-only `/usr`.
 
-For the AppImage, the equivalent command is:
-
-```bash
-sudo ./Zetl-v<version>-linux-x86_64.AppImage --install-key-helper
-```
-
-Only install a release you trust: this is a root installation. The helper is
-copied to `/var/lib/zetl-key-helper` with root-owned files; it never runs
-from the AppImage mount or your home folder. Its locked `zetl-key-helper`
-account has no login shell/home. The root-owned socket and service are installed
-under `/etc/systemd/system`; only the service joins `input`. A dedicated uinput
-rule grants its own group access and removes named uinput ACLs left by older
-rules. No human account is added to a device group.
+The installer runs as root and copies the helper to `/var/lib/zetl-key-helper`.
+It installs the root-owned socket and service under `/etc/systemd/system`.
+The service has dedicated keyboard and uinput permissions and runs under the
+locked `zetl-key-helper` account.
 
 The installer writes to `/var/lib` and `/etc`, so replacing `/usr` during an OS
 update does not remove the helper. Older installations under `/usr/libexec` are
@@ -67,66 +52,42 @@ system-image/package mechanism; do not make `/usr` writable or grant the desktop
 account raw device access as a workaround. Non-systemd/non-logind and
 additional-seat setups are not supported.
 
-When updating, quit the old Zetl copy, install the matching helper from the new
-bundle/AppImage, then launch the new desktop app. The installer retains the prior
-helper for rollback. Windows keeps its existing keyboard hook.
-
-### If you used the old input-group setup
-
-First test the new helper with copies, held captures, paste/Replay, both lanes,
-and your normal typing. Quit any older Zetl process before testing: two device
-owners must not compete for the same keyboards.
-
-After those tests pass, remove the old Zetl-specific broad uinput rule and your
-supplementary `input` membership, **only if no other tool needs that membership**:
-
-```bash
-sudo rm /etc/udev/rules.d/70-zetl-uinput.rules  # only the old Zetl rule, if present
-sudo gpasswd -d "$USER" input
-sudo udevadm control --reload-rules
-```
-
-If that file contains custom rules, review them instead of deleting the file.
-Restart the computer: existing desktop/user-manager/SSH processes retain their
-old supplementary groups. From a fresh login, run this as your normal user:
-
-```bash
-zetl --audit-linux-input-access
-# AppImage: ./Zetl-v<version>-linux-x86_64.AppImage --audit-linux-input-access
-```
-
-The audit only opens and closes handles; it never reads events, grabs a
-keyboard, or creates a virtual keyboard. Exit 0 means direct access to supported
-keyboard nodes and uinput is denied; 1 means access remains, and 2 is an
-inconclusive/missing-metadata result. Re-test shortcuts through the helper too.
-Leaving an account-wide grant in place keeps that grant available to other apps.
-The installer intentionally does not remove human group memberships automatically.
-
 ## Install
 
 There are two ways to run Zetl. Both use the system helper above.
 
 ### AppImage
 
-`Zetl-v<version>-linux-x86_64.AppImage` is one file that runs on most distributions:
+Download the Linux x86_64 AppImage from the
+[latest release](https://github.com/vecst/zetl-kastn/releases/latest). From the
+download folder, replace `<version>` with the version in your filename and run
+these commands to make the AppImage executable, install its helper, and launch
+Zetl.
 
 ```bash
-chmod +x Zetl-*-linux-x86_64.AppImage
-./Zetl-*-linux-x86_64.AppImage            # Zetl
-./Zetl-*-linux-x86_64.AppImage --kastn    # Kastn
+appimage='./Zetl-v<version>-linux-x86_64.AppImage'
+chmod +x "$appimage"
+sudo "$appimage" --install-key-helper
+"$appimage"
 ```
 
-It needs FUSE, which most desktops have. Zetl and Kastn launch each other
-through the AppImage file, so either can be closed without affecting the other.
+To open Kastn from the same terminal, run `"$appimage" --kastn`.
+
+The AppImage needs FUSE, which most desktops have. Zetl and Kastn launch each
+other through the AppImage file, so either can be closed independently.
 To start Zetl when you log in, turn on **Start at login** in Zetl's Settings.
 It adds an autostart entry for the AppImage file, and repairs that entry if
 you move the AppImage and run it from its new place.
 
-### Installed bundle
+### Build from source
 
-Unpack the `linux-x64` bundle and run its installer as yourself (not root):
+Follow the [Linux build guide](building.md#linux) to create an AppImage or an
+unpacked `linux-x64` bundle. For an AppImage, use the steps above. For an
+unpacked bundle, run these commands from the bundle directory to install the
+matching helper and desktop apps.
 
 ```bash
+sudo bash ./key-helper/install-key-helper.sh
 ./install.sh --autostart
 ```
 
@@ -208,8 +169,7 @@ at startup picks one.
 COSMIC places Zetl's capture popups, the Board, and Compose
 itself (near the middle of the screen) and ignores where Zetl asks for them;
 the toast and hold indicator still go where they belong. Install the system
-helper as above, including its rule that removes broad uinput access; do not
-join `input` for Zetl.
+helper as described above.
 
 ## If something goes wrong
 
@@ -272,9 +232,7 @@ sudo bash /var/lib/zetl-key-helper/install-key-helper.sh --uninstall
 # AppImage alternative: sudo ./Zetl-v<version>-linux-x86_64.AppImage --uninstall-key-helper
 ```
 
-The locked helper account is retained to avoid reusing its uid. Uninstallation
-does not grant raw device access back to a desktop user. If you still have
-legacy input-group membership, follow the migration steps above.
+The locked helper account is retained to avoid reusing its uid.
 
 If you added the SELinux file-context rule above, remove that local rule after
 uninstalling the helper:

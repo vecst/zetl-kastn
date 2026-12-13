@@ -116,12 +116,15 @@ unless Zetl is run as administrator too.
 
 ### Linux
 
-1. Download the latest `Zetl-…-linux-x86_64.AppImage` from the
-   [Releases page](https://github.com/vecst/zetl-kastn/releases).
+1. Download `Zetl-…-linux-x86_64.AppImage` from the
+   [latest release](https://github.com/vecst/zetl-kastn/releases/latest).
 2. Make the AppImage executable and install its matching system keyboard helper.
-   See [Linux setup](docs/linux-setup.md) for prerequisites, upgrade and rollback
-   steps, and how to remove old keyboard permissions after testing the helper.
+   See [Linux setup](docs/linux-setup.md#one-time-keyboard-setup) for prerequisites
+   and the [AppImage commands](docs/linux-setup.md#appimage).
 3. Run the AppImage as your regular desktop user. Use `--kastn` to open Kastn.
+
+To create your own AppImage or unpacked Linux bundle, see
+[Build from source on Linux](docs/building.md#linux).
 
 The helper-based Linux candidate has been tested on KDE Plasma 6 (Wayland),
 GNOME 50 (Wayland), and Cinnamon 6.6 (X11). It uses the
